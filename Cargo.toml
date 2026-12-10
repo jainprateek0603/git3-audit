@@ -1,0 +1,38 @@
+[package]
+name = "git3-audit"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+description = "Find the assumptions in your scripts, CI and hooks that Git 3.0 breaks"
+readme = "README.md"
+keywords = ["git", "git-3", "sha256", "reftable", "linter"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = ["/docs", "/research", "/premises", "/fuzz", "/docker", "/.github"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "git3-audit"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+panic = "unwind"
+
+[workspace]
+members = ["xtask"]
+resolver = "3"

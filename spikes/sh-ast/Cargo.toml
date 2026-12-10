@@ -1,0 +1,18 @@
+[package]
+name = "spike-sh-ast"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Spike 1: tree-sitter 0.27 + tree-sitter-bash 0.25 for shell facts"
+
+[dependencies]
+tree-sitter = "0.27.2"
+tree-sitter-bash = "0.25.1"
+
+[profile.release]
+debug = false
+
+# Standalone: not a member of the main workspace, own lockfile.
+[workspace]
