@@ -75,7 +75,7 @@ Every item maps to a fix in [03-plan.md](03-plan.md) or [04-architecture.md](04-
 | R1 | Competitor adds SARIF/Action first | M | M | The moat is verified premises + precision numbers + report + upstream fixes, not the feature list. Re-check git3ready at each milestone | Competitor ships SARIF → reconsider D1 (contribute or merge rule data) |
 | R2 | v0.1 slips past mid-January (holidays) | M | H | 20 rules but simple ones first; cut list; slip budget 1 week max | 2026-12-27 with < 50% of rules done → cut G3501 and the medium rules |
 | R3 | tree-sitter-bash mis-parses real scripts | L | M | Lexical fallback with confidence downgrade on `ERROR` nodes; corpus precision tracking | Parse-error rate > 2% of shell regions in corpus |
-| R4 | `saphyr-parser` spans inadequate for block scalars | M | M | Phase 0 spike; fallback to tree-sitter-yaml | Spike fails by 2026-12-13 |
+| R4 | `saphyr-parser` spans inadequate for block scalars | ~~M~~ closed | M | Phase 0 spike; fallback to tree-sitter-yaml | **Closed 2026-12-10**: Spike 2 passed ([spikes/02](spikes/02-saphyr-yaml.md)) |
 | R5 | Git changes 3.0 contents late (e.g. SHA-256 default deferred) | M | H | Premise tests; rule `status`; drift watch; messaging says "as of <date>" | Premise test fails on a new rc |
 | R6 | Building the faithful Git image is harder than expected (Rust, Meson) | L | M | Start from Git's own `ci/` recipe; Debian trixie has a recent rustc | Not done by 2026-12-13 → env-only premises temporarily |
 | R7 | Report misses its window | M | H | Fixed date 2027-03-15. Fallback scope: 100 repos instead of 500 | 2027-03-01 with < 100 repos labelled |

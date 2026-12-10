@@ -84,11 +84,11 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 
 - [x] **D1** decided: option A, build our own (2026-12-08).
 - [x] **D2** decided: `git3-audit` (2026-12-08).
-- [ ] Create the repo on the owner's GitHub account: `git init`, licence **MIT OR Apache-2.0**.
+- [x] Create the repo on the owner's GitHub account: `git init`, licence **MIT OR Apache-2.0**. Done 2026-12-10 (private for now).
 - [ ] Cargo package (lib + bin) + `xtask`.
 - [ ] CI on Linux/macOS/Windows: `fmt`, `clippy -D warnings`, `test`, `cargo-deny`, MSRV 1.90 job.
 - [x] **Spike 1:** tree-sitter 0.27 + tree-sitter-bash 0.25. Parse a script, walk commands and redirects, map spans. Decide AST vs lexer by 12-11. **Done 2026-12-09: AST adopted, lexer fallback mandatory** ([spikes/01](spikes/01-tree-sitter-bash.md)).
-- [ ] **Spike 2:** `saphyr-parser` events. Exact spans for block, plain and quoted scalars; aliases not expanded. Fallback: tree-sitter-yaml.
+- [x] **Spike 2:** `saphyr-parser` events. Exact spans for block, plain and quoted scalars; aliases not expanded. Fallback: tree-sitter-yaml. **Done 2026-12-10: saphyr adopted; spans re-derived and verified per scalar (332,690/332,690 in a 2,338-file corpus); line-based fallback for strict-YAML rejects** ([spikes/02](spikes/02-saphyr-yaml.md)).
 - [ ] **git-next image:** Debian + rustc/cargo. Build upstream `v2.98.0-rc1` with `WITH_BREAKING_CHANGES=YesPlease`. Publish to GHCR (`git-next:2.98.0-rc1`).
 - [ ] **Premise harness** (`xtask premise`): port [`research/premise-probe.sh`](../research/premise-probe.sh) into one premise per rule; run in CI inside git-next and on git-min (Git 2.25, the default `--min-git`).
 - [ ] Re-verify the actions/checkout failure on git-next. Then file [upstream/actions-checkout-issue.md](upstream/actions-checkout-issue.md) (owner).
@@ -211,7 +211,7 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 | D1 | Build our own, differentiated (option A) | **decided 2026-12-08** |
 | D2 | Name: `git3-audit` | **decided 2026-12-08** |
 | D3 | Licence MIT OR Apache-2.0 | proposed |
-| D4 | tree-sitter-bash for shell; hand parsers for Dockerfile/Makefile/gitconfig; `saphyr-parser` events for YAML | shell **decided 2026-12-09** ([Spike 1](spikes/01-tree-sitter-bash.md)); YAML gated by Spike 2 |
+| D4 | tree-sitter-bash for shell; hand parsers for Dockerfile/Makefile/gitconfig; `saphyr-parser` events for YAML | shell **decided 2026-12-09** ([Spike 1](spikes/01-tree-sitter-bash.md)); YAML **decided 2026-12-10** ([Spike 2](spikes/02-saphyr-yaml.md)) |
 | D5 | Static scan never runs git or any repo code | decided (security) |
 | D6 | Rule IDs `G3xyy` + slug; never reused | proposed |
 | D7 | One package (lib + bin) + `xtask`; no rule DSL in v1 | proposed |

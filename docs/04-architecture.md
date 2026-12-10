@@ -182,7 +182,9 @@ flowchart TD
 
 - YAML block scalars: one segment per line (de-indented).
 - Plain scalars: one segment.
-- Double-quoted scalars with escapes: the whole region maps to the scalar start and is marked `approx` (confidence −1).
+- Folded and plain multi-line scalars: one segment per source line; fold separators unmapped.
+- Quoted scalars: each escape (`''`, `\t`, `\x41`) is its own segment pointing at the escape's source bytes.
+- Every map is **built by re-deriving the value from source and checked against the parser's value** ([Spike 2](spikes/02-saphyr-yaml.md)). Only a mismatch maps the whole region to the scalar start, marked `approx` (confidence −1).
 
 **Pre-parse normalisation** is always **length-preserving**, so spans never shift:
 
@@ -197,7 +199,7 @@ YAML is read through **`saphyr-parser` events** (ADR-03):
 - alias events are recorded but never expanded;
 - limits: depth ≤ 64, events ≤ 1,000,000, file ≤ 2 MiB (T3).
 
-Spike 2 validates span fidelity; the fallback is tree-sitter-yaml.
+Spike 2 (2026-12-10) confirmed span fidelity with conditions: `Marker` indexes are chars (convert to bytes); quoted span ends overshoot (find the closing quote); spans start at `!tag`/`&anchor`. saphyr is strict YAML 1.2, so a file it rejects goes to the coverage footer and a line-based extractor for shell keys.
 
 ### 6.3 Analysis: from text to facts
 
