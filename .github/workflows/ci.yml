@@ -59,3 +59,35 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bf6969bd3a28ab1842040f7b8c52369e73543eba # v2.1.5
         with:
           command: check advisories bans licenses sources
+
+  # Premises (does the 3.0 behaviour each rule relies on happen?) and fixes
+  # (does each suggested fix work?). See premises/README.md.
+  premises-sim:
+    name: premises (sim, current Git + 3.0 defaults)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo xtask premise --mode sim --all
+
+  fixes-min:
+    name: fixes (git-min 2.25, ubuntu:20.04)
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    steps:
+      - run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates curl gcc libc6-dev
+          git --version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo xtask premise --mode min --git /usr/bin/git

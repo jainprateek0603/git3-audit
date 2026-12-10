@@ -491,7 +491,7 @@ sequenceDiagram
 | Corpus | pinned list of ~50 repos at fixed SHAs; diff of findings; labelled precision dashboard | weekly | precision targets for v1.0 |
 | Platforms | full suite on Linux, macOS, Windows | every push | yes |
 
-Premise script contract (bash, `set -eu`, isolated `HOME`, `GIT_CONFIG_NOSYSTEM=1`): it exits 0 if the premise holds for `$GIT`. Example for G3103:
+Premise script contract (bash, `set -eu`, isolated `HOME`, `GIT_CONFIG_NOSYSTEM=1`): it exits 0 if the premise holds for `$GIT`, 77 to skip. Runner modes `next` (real build), `sim` (3.0 defaults at system scope; code-gated premises skip) and `min` (fixes only); details in [premises/README.md](../premises/README.md). Example for G3103:
 
 ```sh
 . "$(dirname "$0")/lib.sh"            # fresh_repo, commit, assert_eq …

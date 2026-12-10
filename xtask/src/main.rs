@@ -2,6 +2,8 @@
 
 use std::process::ExitCode;
 
+mod premise;
+
 const TASKS: &[(&str, &str)] = &[
     ("docs-gen", "generate rule docs from rule metadata"),
     ("premise", "run premise and fix scripts against real Git"),
@@ -14,12 +16,13 @@ const TASKS: &[(&str, &str)] = &[
 ];
 
 fn main() -> ExitCode {
-    let task = std::env::args().nth(1);
-    match task.as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
         None | Some("-h" | "--help" | "help") => {
             usage();
             ExitCode::SUCCESS
         }
+        Some("premise") => premise::run(&args[1..]),
         Some(t) if TASKS.iter().any(|(name, _)| *name == t) => {
             eprintln!("xtask: `{t}` is not implemented yet");
             ExitCode::from(2)

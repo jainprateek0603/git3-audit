@@ -90,7 +90,7 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 - [x] **Spike 1:** tree-sitter 0.27 + tree-sitter-bash 0.25. Parse a script, walk commands and redirects, map spans. Decide AST vs lexer by 12-11. **Done 2026-12-09: AST adopted, lexer fallback mandatory** ([spikes/01](spikes/01-tree-sitter-bash.md)).
 - [x] **Spike 2:** `saphyr-parser` events. Exact spans for block, plain and quoted scalars; aliases not expanded. Fallback: tree-sitter-yaml. **Done 2026-12-10: saphyr adopted; spans re-derived and verified per scalar (332,690/332,690 in a 2,338-file corpus); line-based fallback for strict-YAML rejects** ([spikes/02](spikes/02-saphyr-yaml.md)).
 - [ ] **git-next image:** Debian + rustc/cargo. Build upstream `v2.98.0-rc1` with `WITH_BREAKING_CHANGES=YesPlease`. Publish to GHCR (`git-next:2.98.0-rc1`).
-- [ ] **Premise harness** (`xtask premise`): port [`research/premise-probe.sh`](../research/premise-probe.sh) into one premise per rule; run in CI inside git-next and on git-min (Git 2.25, the default `--min-git`).
+- [x] **Premise harness** (`xtask premise`): port [`research/premise-probe.sh`](../research/premise-probe.sh) into one premise per rule; run in CI inside git-next and on git-min (Git 2.25, the default `--min-git`). **Done 2026-12-10:** 19 premises + 1 n/a, 15 fix scripts; modes `next`/`sim`/`min`; CI jobs for sim and git-min; git-next run waits for the image ([premises/README](../premises/README.md)).
 - [ ] Re-verify the actions/checkout failure on git-next. Then file [upstream/actions-checkout-issue.md](upstream/actions-checkout-issue.md) (owner).
 
 **Exit:** CI green on 3 OSes; spikes decided; ≥ 5 premises passing on git-next.

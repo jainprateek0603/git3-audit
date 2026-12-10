@@ -1,0 +1,3 @@
+Build-system fact, not runtime behaviour: Git's Makefile and Meson build need
+Rust by default since 2.55, and the NO_RUST / -Drust=disabled opt-outs go away
+in 3.0. Checked against git/git master source on 2026-12-08 (research §2).
