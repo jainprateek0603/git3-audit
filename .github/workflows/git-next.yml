@@ -1,0 +1,93 @@
+name: git-next
+
+# Builds docker/git-next (upstream Git with WITH_BREAKING_CHANGES=YesPlease) and
+# publishes ghcr.io/<owner>/git-next:<version>. Pull requests build only.
+
+on:
+  push:
+    branches: [main]
+    paths: [docker/git-next/**, .github/workflows/git-next.yml]
+  pull_request:
+    paths: [docker/git-next/**, .github/workflows/git-next.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: git-next-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: build${{ github.event_name != 'pull_request' && ' + publish' || '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: meta
+        run: |
+          tag=$(sed -n 's/^ARG GIT_TAG=v//p' docker/git-next/Dockerfile | head -n1)
+          [ -n "$tag" ] || { echo "no GIT_TAG in Dockerfile" >&2; exit 1; }
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/$owner/git-next:$tag" >>"$GITHUB_OUTPUT"
+      - name: build
+        run: docker build --pull -t "${{ steps.meta.outputs.image }}" docker/git-next
+      - name: smoke test
+        run: |
+          docker run --rm "${{ steps.meta.outputs.image }}" sh -c '
+            export HOME=/tmp GIT_CONFIG_NOSYSTEM=1
+            "$GIT_NEXT" version --build-options
+            "$GIT_NEXT" init -q /tmp/r
+            "$GIT_NEXT" -C /tmp/r rev-parse --show-object-format --show-ref-format'
+      - name: publish
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${{ steps.meta.outputs.image }}"
+          docker logout ghcr.io
+
+  # Re-verifies docs/upstream/actions-checkout-issue.md with the real action:
+  # actions/checkout on a runner whose git is git-next, against this (SHA-1)
+  # repository. Expected: the fetch fails with a hash-algorithm mismatch.
+  checkout-on-git-next:
+    name: actions/checkout with git-next on PATH
+    needs: image
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ${{ needs.image.outputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - run: echo /opt/git-next/bin >>"$GITHUB_PATH"
+      - id: co
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: expect failure (SHA-256 init, SHA-1 remote)
+        env:
+          OUTCOME: ${{ steps.co.outcome }}
+        run: |
+          git version
+          echo "actions/checkout outcome: $OUTCOME"
+          git -C "$GITHUB_WORKSPACE" rev-parse --show-object-format 2>/dev/null || true
+          {
+            echo "### actions/checkout v7.0.1 with git-next"
+            echo "- git: \`$(git version)\`"
+            echo "- outcome: **$OUTCOME**"
+          } >>"$GITHUB_STEP_SUMMARY"
+          [ "$OUTCOME" = failure ] || { echo "checkout succeeded: update docs/upstream/actions-checkout-issue.md" >&2; exit 1; }
