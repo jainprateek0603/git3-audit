@@ -47,17 +47,23 @@ On a Git without the 3.0 changes (`--mode next` against plain Git 2.55, 2026-12-
 
 All fixes pass on plain 2.55 and in sim; G3701's `ls-remote --show-object-format` variant skips below 2.98.
 
-## Status (2026-12-10)
+## Status (2026-12-11)
 
-| Rule | Premise (sim) | Fix |
-|---|---|---|
-| G3101–G3105 | pass | pass |
-| G3201–G3203 | pass | pass (G3202 shares G3201) |
-| G3301 | pass | pass |
-| G3401–G3403, G3405–G3407 | skip (code-gated) → need git-next | G3401, G3403, G3406: pass |
-| G3404 | pass (announcement) | pass |
-| G3501 | n/a | — |
-| G3601 | pass | pass |
-| G3701, G3702 | pass | pass |
+`next` = git-next 2.98.0-rc1 (`ghcr.io/jainprateek0603/git-next:2.98.0-rc1`), `--strict --all`: **19 premises pass, 15 fixes pass, 0 skipped**, G3501 n/a. `sim` = Git 2.55 with injected defaults.
 
-Open: run on git-next (M0 exit: ≥ 5 premises passing there) once the image exists; then make `--mode next --strict` a release-blocking CI job.
+| Rule | Premise (next) | Premise (sim) | Fix (next) | Fix (min 2.25) |
+|---|---|---|---|---|
+| G3101–G3105 | pass | pass | pass | pass |
+| G3201–G3203 | pass | pass | pass (G3202 shares G3201) | pass |
+| G3301 | pass | pass | pass | skip (needs 2.28) |
+| G3401–G3403, G3405–G3407 | pass | skip (code-gated) | G3401, G3403, G3406: pass | G3401, G3406 pass; G3403 skip (needs 2.36) |
+| G3404 | pass (announcement) | pass | pass | pass |
+| G3501 | n/a | n/a | — | — |
+| G3601 | pass | pass | pass | pass |
+| G3701, G3702 | pass | pass | pass | G3702 pass; G3701 skip (needs 2.98) |
+
+The first run on git-next found one script bug, no research error: `fixes/G3701.sh` called `ls-remote --show-object-format ../remote` from the temp dir instead of the repo dir. That step needs Git ≥ 2.98, so it had never run before. Fixed (`remote`).
+
+The code-gated premises match the `WITH_BREAKING_CHANGES` gates in v2.98.0-rc1: `whatchanged` and `pack-redundant` are left out of the build (`Makefile`, `git.c`), `name-rev --stdin` (`builtin/name-rev.c`), `$GIT_DIR/remotes` and `branches` (`remote.c`), `commentChar=auto` dies (`config.c`), symlink HEAD is never written (`refs/files-backend.c`).
+
+CI: `premises-next` in `ci.yml` runs `--mode next --strict --all` inside the image on every push (release-blocking).

@@ -84,14 +84,15 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 
 - [x] **D1** decided: option A, build our own (2026-12-08).
 - [x] **D2** decided: `git3-audit` (2026-12-08).
-- [x] Create the repo on the owner's GitHub account: `git init`, licence **MIT OR Apache-2.0**. Done 2026-12-10 (private for now).
-- [ ] Cargo package (lib + bin) + `xtask`.
-- [ ] CI on Linux/macOS/Windows: `fmt`, `clippy -D warnings`, `test`, `cargo-deny`, MSRV 1.90 job.
+- [x] Create the repo on the owner's GitHub account: `git init`, licence **MIT OR Apache-2.0**. Done 2026-12-10; public since 2026-12-11.
+- [x] Cargo package (lib + bin) + `xtask`.
+- [x] CI on Linux/macOS/Windows: `fmt`, `clippy -D warnings`, `test`, `cargo-deny`, MSRV 1.90 job. Green 2026-12-11.
 - [x] **Spike 1:** tree-sitter 0.27 + tree-sitter-bash 0.25. Parse a script, walk commands and redirects, map spans. Decide AST vs lexer by 12-11. **Done 2026-12-09: AST adopted, lexer fallback mandatory** ([spikes/01](spikes/01-tree-sitter-bash.md)).
 - [x] **Spike 2:** `saphyr-parser` events. Exact spans for block, plain and quoted scalars; aliases not expanded. Fallback: tree-sitter-yaml. **Done 2026-12-10: saphyr adopted; spans re-derived and verified per scalar (332,690/332,690 in a 2,338-file corpus); line-based fallback for strict-YAML rejects** ([spikes/02](spikes/02-saphyr-yaml.md)).
-- [ ] **git-next image:** Debian + rustc/cargo. Build upstream `v2.98.0-rc1` with `WITH_BREAKING_CHANGES=YesPlease`. Publish to GHCR (`git-next:2.98.0-rc1`).
-- [x] **Premise harness** (`xtask premise`): port [`research/premise-probe.sh`](../research/premise-probe.sh) into one premise per rule; run in CI inside git-next and on git-min (Git 2.25, the default `--min-git`). **Done 2026-12-10:** 19 premises + 1 n/a, 15 fix scripts; modes `next`/`sim`/`min`; CI jobs for sim and git-min; git-next run waits for the image ([premises/README](../premises/README.md)).
-- [ ] Re-verify the actions/checkout failure on git-next. Then file [upstream/actions-checkout-issue.md](upstream/actions-checkout-issue.md) (owner).
+- [x] **git-next image:** Debian + rustc/cargo. Build upstream `v2.98.0-rc1` with `WITH_BREAKING_CHANGES=YesPlease`. Publish to GHCR (`git-next:2.98.0-rc1`). **Done 2026-12-11** ([docker/git-next](../docker/git-next/)).
+- [x] **Premise harness** (`xtask premise`): port [`research/premise-probe.sh`](../research/premise-probe.sh) into one premise per rule; run in CI inside git-next and on git-min (Git 2.25, the default `--min-git`). **Done 2026-12-10:** 19 premises + 1 n/a, 15 fix scripts; modes `next`/`sim`/`min`; CI jobs for sim, git-min and git-next (2026-12-11: 19/19 premises and 15/15 fixes pass on git-next) ([premises/README](../premises/README.md)).
+- [x] Re-verify the actions/checkout failure on git-next. **Confirmed 2026-12-11** with the real action (v7.0.1).
+- [ ] File [upstream/actions-checkout-issue.md](upstream/actions-checkout-issue.md) (owner).
 
 **Exit:** CI green on 3 OSes; spikes decided; ≥ 5 premises passing on git-next.
 

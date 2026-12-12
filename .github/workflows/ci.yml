@@ -89,3 +89,25 @@ jobs:
         with:
           toolchain: stable
       - run: cargo xtask premise --mode min --git /usr/bin/git
+
+  # Release-blocking (ADR-09): premises and fixes on a real WITH_BREAKING_CHANGES
+  # build. Image: docker/git-next, published by git-next.yml. A skip fails.
+  premises-next:
+    name: premises (next, git-next 2.98.0-rc1)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/jainprateek0603/git-next:2.98.0-rc1
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo xtask premise --mode next --strict --all --git "$GIT_NEXT"

@@ -11,7 +11,7 @@ if [ "$(git_version_num)" -ge 2027000 ]; then
   assert_ok "fetch after --object-format pin" git -C f fetch -q ../remote
 fi
 requires_git 2.98
-fmt=$(git ls-remote --show-object-format ../remote | sed -n 's/^object-format: //p')
+fmt=$(git ls-remote --show-object-format remote | sed -n 's/^object-format: //p')
 assert_eq "$fmt" sha1 "ls-remote --show-object-format"
 git init -q --object-format="$fmt" d
 assert_ok "fetch after detected pin" git -C d fetch -q ../remote

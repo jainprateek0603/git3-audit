@@ -2,7 +2,7 @@
 
 > Before filing:
 >
-> 1. Reproduce once with a Git built with `WITH_BREAKING_CHANGES=YesPlease` (git-next image, plan M0).
+> 1. ~~Reproduce once with a Git built with `WITH_BREAKING_CHANGES=YesPlease`.~~ **Done 2026-12-11** with the real action (v7.0.1) on git-next 2.98.0-rc1: it fails. See "Observed" below; the CI job `checkout-on-git-next` in `.github/workflows/git-next.yml` re-checks it on every image build.
 > 2. Re-check that no issue or PR covers it (search "object-format", "Git 3.0", "sha1").
 > 3. Confirm the latest release still has the same `init()` code (true for v7.0.1 and `main` on 2026-12-08).
 
@@ -15,6 +15,31 @@ Git 3.0 changes the default object format for **new** repositories from SHA-1 to
 
 `git-command-manager.ts` `init()` adds `--object-format=sha256` only when the GitHub API reports a SHA-256 repository (`tryGetRepositoryObjectFormat`, from #2439). SHA-1 repositories, and any API failure, get a plain `git init`. On a runner whose Git defaults to SHA-256, that creates a SHA-256 repository. The following `git fetch` from the SHA-1 remote then fails.
 
+### Observed with a Git 3.0 preview build
+
+Git `v2.98.0-rc1` built with `WITH_BREAKING_CHANGES=YesPlease` (3.0 defaults compiled in), on `PATH` of a job container, then `actions/checkout@v7.0.1` (pinned to `3d3c42e5aac5ba805825da76410c181273ba90b1`) on a public SHA-1 repository, default inputs:
+
+```text
+[command]/opt/git-next/bin/git init /__w/<repo>/<repo>
+hint: Using 'main' as the name for the initial branch since Git 3.0.
+...
+[command]/opt/git-next/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +bfeab22d2dde60ee23301261ad009cc1afedf5dc:refs/remotes/origin/main
+##[error]fatal: couldn't find remote ref bfeab22d2dde60ee23301261ad009cc1afedf5dc
+The process '/opt/git-next/bin/git' failed with exit code 128
+Waiting 13 seconds before trying again
+```
+
+All three attempts fail the same way and the step fails. The "Determining repository object format" group logs nothing, so `init` runs without `--object-format`, and the new repository is SHA-256.
+
+The message differs from a plain `git fetch`: a SHA-256 repository does not parse a 40-hex string as an object ID, so the commit SHA in the refspec is looked up as a ref name. Fetching by ref instead gives the hash error directly:
+
+```text
+$ git -c protocol.version=2 fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+fatal: mismatched algorithms: client sha256; server sha1
+```
+
+With `git init --object-format=sha1` first, the same fetch succeeds. `git ls-remote --show-object-format` against github.com prints `object-format: sha1`.
+
 ### Reproduction (simulating the 3.0 default with today's Git)
 
 ```sh
@@ -26,7 +51,7 @@ git -C work fetch origin
 # fatal: mismatched algorithms: client sha256; server sha1
 ```
 
-Observed with Git 2.55.0. It also reproduces with `git init --object-format=sha256`.
+Observed with Git 2.55.0, and with git 2.98.0-rc1 built with `WITH_BREAKING_CHANGES=YesPlease` (where a plain `git init work` is enough). It also reproduces with `git init --object-format=sha256`.
 
 ### Suggested fix
 
