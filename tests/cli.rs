@@ -49,3 +49,20 @@ fn unimplemented_subcommands_exit_2() {
             .stderr(predicate::str::contains("not implemented yet"));
     }
 }
+
+#[test]
+fn scan_reports_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
+    std::fs::write(dir.path().join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    std::fs::write(dir.path().join("deploy.sh"), "git init\n").unwrap();
+    std::fs::write(dir.path().join("logo.png"), b"\x89PNG").unwrap();
+    cargo_bin_cmd!("git3-audit")
+        .arg("scan")
+        .arg(dir.path())
+        .assert()
+        .code(0)
+        .stdout(
+            "0 findings\nscanned 2 files (github-workflow 1, shell 1)\nnot scanned: unclassified 1\n",
+        );
+}

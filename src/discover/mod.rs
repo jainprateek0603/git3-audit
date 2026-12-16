@@ -1,19 +1,92 @@
-//! File discovery: safe walker (`ignore` crate), `--files-from`, and tree facts
-//! such as bare repositories. Never follows symlinks; regular files only.
+//! File discovery: safe walker (`ignore` crate) and tree facts such as bare
+//! repositories (arch §6.1). Never follows symlinks; regular files only.
+//!
+//! `--files-from` lands with the CI-native work (M3).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ignore::WalkBuilder;
 
 use crate::Error;
 
-/// A file selected for loading.
+/// Default per-file size cap (arch §5.3).
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 2 << 20;
+
+/// Name of the project-specific ignore file (gitignore syntax).
+pub const IGNORE_FILE: &str = ".git3-audit-ignore";
+
 #[derive(Debug, Clone)]
-pub struct FileCandidate {
-    /// Path relative to the scan root.
-    pub path: PathBuf,
+pub struct DiscoverOptions {
+    pub max_file_bytes: u64,
+    /// Honour the user's global git excludes (off: results would depend on the machine).
+    pub global_gitignore: bool,
+    /// Scan `.git/hooks/` of the scan root (other `.git` contents stay pruned).
+    pub include_git_hooks: bool,
 }
 
-/// Walk `root` and return candidate files. Stub: checks the root, returns nothing.
-pub fn walk(root: &Path) -> Result<Vec<FileCandidate>, Error> {
+impl Default for DiscoverOptions {
+    fn default() -> Self {
+        DiscoverOptions {
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            global_gitignore: false,
+            include_git_hooks: false,
+        }
+    }
+}
+
+/// A file selected for loading.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileCandidate {
+    /// Repo-relative path with `/` separators.
+    pub rel: String,
+    /// Path to open.
+    pub abs: PathBuf,
+    /// Size at walk time (checked again on read).
+    pub len: u64,
+}
+
+/// Facts about the tree itself, not about one file's text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TreeFact {
+    /// A directory with `HEAD`, `objects/` and `refs/` not named `.git` (G3602).
+    BareRepo { rel: String },
+}
+
+/// Why an entry was not selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WalkSkip {
+    Symlink,
+    /// FIFO, socket, device.
+    Special,
+    TooLarge,
+    /// Walker error (permission, loop, vanished entry).
+    Error,
+}
+
+impl WalkSkip {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WalkSkip::Symlink => "symlink",
+            WalkSkip::Special => "special-file",
+            WalkSkip::TooLarge => "too-large",
+            WalkSkip::Error => "walk-error",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Discovery {
+    /// Sorted by `rel`.
+    pub files: Vec<FileCandidate>,
+    /// Sorted.
+    pub tree_facts: Vec<TreeFact>,
+    pub skipped: BTreeMap<WalkSkip, usize>,
+}
+
+/// Walk `root` and return candidate files.
+pub fn walk(root: &Path, opts: &DiscoverOptions) -> Result<Discovery, Error> {
     let meta = std::fs::metadata(root).map_err(|source| Error::Io {
         path: root.to_path_buf(),
         source,
@@ -21,5 +94,251 @@ pub fn walk(root: &Path) -> Result<Vec<FileCandidate>, Error> {
     if !meta.is_dir() {
         return Err(Error::Usage(format!("{}: not a directory", root.display())));
     }
-    Ok(Vec::new())
+
+    let facts: Arc<Mutex<Vec<TreeFact>>> = Arc::default();
+    let bare_dirs: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let filter_root = root.to_path_buf();
+    let include_hooks = opts.include_git_hooks;
+    let (f_facts, f_bare) = (Arc::clone(&facts), Arc::clone(&bare_dirs));
+
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .parents(false)
+        .ignore(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(opts.global_gitignore)
+        .require_git(false)
+        .follow_links(false)
+        .add_custom_ignore_filename(IGNORE_FILE)
+        .filter_entry(move |e| {
+            let path = e.path();
+            if e.depth() == 0 {
+                return true;
+            }
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            if path.file_name().is_some_and(|n| n == ".git") {
+                // Repo internals and gitlink files. Only the root's hooks opt in.
+                return include_hooks && is_dir && path.parent() == Some(filter_root.as_path());
+            }
+            if let Ok(rel) = path.strip_prefix(&filter_root)
+                && rel
+                    .components()
+                    .next()
+                    .is_some_and(|c| c.as_os_str() == ".git")
+            {
+                // inside the root .git (only reachable with include_hooks)
+                return rel
+                    .components()
+                    .nth(1)
+                    .is_some_and(|c| c.as_os_str() == "hooks");
+            }
+            if is_dir {
+                let bare = f_bare.lock().expect("bare lock");
+                if path.file_name().is_some_and(|n| n == "objects")
+                    && path.parent().is_some_and(|p| bare.iter().any(|b| b == p))
+                {
+                    return false; // object store of a bare repo: binary, huge
+                }
+                drop(bare);
+                if looks_bare(path) {
+                    f_bare.lock().expect("bare lock").push(path.to_path_buf());
+                    f_facts
+                        .lock()
+                        .expect("facts lock")
+                        .push(TreeFact::BareRepo {
+                            rel: rel_string(&filter_root, path),
+                        });
+                }
+            }
+            true
+        });
+
+    let mut out = Discovery::default();
+    for entry in builder.build() {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => {
+                *out.skipped.entry(WalkSkip::Error).or_default() += 1;
+                continue;
+            }
+        };
+        let Some(ft) = entry.file_type() else {
+            continue; // stdin; not produced by a directory walk
+        };
+        if ft.is_dir() {
+            continue;
+        }
+        let skip = if ft.is_symlink() {
+            Some(WalkSkip::Symlink)
+        } else if !ft.is_file() {
+            Some(WalkSkip::Special)
+        } else {
+            None
+        };
+        if let Some(s) = skip {
+            *out.skipped.entry(s).or_default() += 1;
+            continue;
+        }
+        let len = match entry.metadata() {
+            Ok(m) => m.len(),
+            Err(_) => {
+                *out.skipped.entry(WalkSkip::Error).or_default() += 1;
+                continue;
+            }
+        };
+        if len > opts.max_file_bytes {
+            *out.skipped.entry(WalkSkip::TooLarge).or_default() += 1;
+            continue;
+        }
+        out.files.push(FileCandidate {
+            rel: rel_string(root, entry.path()),
+            abs: entry.into_path(),
+            len,
+        });
+    }
+    out.files.sort();
+    out.tree_facts = std::mem::take(&mut *facts.lock().expect("facts lock"));
+    out.tree_facts.sort();
+    Ok(out)
+}
+
+/// `HEAD` file + `objects/` + `refs/` (refs may be a file under reftable).
+fn looks_bare(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").exists()
+}
+
+/// Repo-relative, `/`-separated. Non-UTF-8 names are decoded lossily.
+fn rel_string(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (p, body) in files {
+            let path = dir.path().join(p);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        dir
+    }
+
+    fn rels(d: &Discovery) -> Vec<&str> {
+        d.files.iter().map(|f| f.rel.as_str()).collect()
+    }
+
+    #[test]
+    fn hidden_dirs_are_walked_and_git_is_pruned() {
+        let dir = tree(&[
+            (".github/workflows/ci.yml", "on: push"),
+            (".husky/pre-commit", "npm test"),
+            (".git/config", "[core]"),
+            (".git/hooks/pre-push", "exit 0"),
+            ("sub/.git", "gitdir: ../.git/modules/sub"),
+            ("sub/run.sh", "git init"),
+        ]);
+        let d = walk(dir.path(), &DiscoverOptions::default()).unwrap();
+        assert_eq!(
+            rels(&d),
+            [
+                ".github/workflows/ci.yml",
+                ".husky/pre-commit",
+                "sub/run.sh"
+            ]
+        );
+    }
+
+    #[test]
+    fn include_git_hooks_opts_into_root_hooks_only() {
+        let dir = tree(&[
+            (".git/config", "x"),
+            (".git/hooks/pre-push", "exit 0"),
+            ("a.sh", ""),
+        ]);
+        let opts = DiscoverOptions {
+            include_git_hooks: true,
+            ..Default::default()
+        };
+        let d = walk(dir.path(), &opts).unwrap();
+        assert_eq!(rels(&d), [".git/hooks/pre-push", "a.sh"]);
+    }
+
+    #[test]
+    fn gitignore_and_custom_ignore_honoured_without_a_repo() {
+        let dir = tree(&[
+            (".gitignore", "build/\n"),
+            (IGNORE_FILE, "vendor/\n"),
+            ("build/x.sh", ""),
+            ("vendor/y.sh", ""),
+            ("z.sh", ""),
+        ]);
+        let d = walk(dir.path(), &DiscoverOptions::default()).unwrap();
+        assert_eq!(rels(&d), [IGNORE_FILE, ".gitignore", "z.sh"]);
+    }
+
+    #[test]
+    fn size_cap_counts_skips() {
+        let dir = tree(&[("big.sh", "0123456789"), ("small.sh", "1")]);
+        let opts = DiscoverOptions {
+            max_file_bytes: 5,
+            ..Default::default()
+        };
+        let d = walk(dir.path(), &opts).unwrap();
+        assert_eq!(rels(&d), ["small.sh"]);
+        assert_eq!(d.skipped[&WalkSkip::TooLarge], 1);
+    }
+
+    #[test]
+    fn bare_repo_is_a_tree_fact_and_its_objects_are_skipped() {
+        let dir = tree(&[
+            ("fixtures/remote.git/HEAD", "ref: refs/heads/main\n"),
+            ("fixtures/remote.git/objects/ab/cdef", "blob"),
+            ("fixtures/remote.git/refs/heads/main", "0000\n"),
+            ("fixtures/remote.git/hooks/post-receive", "git log"),
+        ]);
+        let d = walk(dir.path(), &DiscoverOptions::default()).unwrap();
+        assert_eq!(
+            d.tree_facts,
+            [TreeFact::BareRepo {
+                rel: "fixtures/remote.git".into()
+            }]
+        );
+        assert!(!rels(&d).iter().any(|r| r.contains("/objects/")));
+        assert!(rels(&d).contains(&"fixtures/remote.git/hooks/post-receive"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_not_followed() {
+        let dir = tree(&[("real/a.sh", "")]);
+        std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("real/a.sh"), dir.path().join("l.sh")).unwrap();
+        let d = walk(dir.path(), &DiscoverOptions::default()).unwrap();
+        assert_eq!(rels(&d), ["real/a.sh"]);
+        assert_eq!(d.skipped[&WalkSkip::Symlink], 2);
+    }
+
+    #[test]
+    fn root_must_be_a_directory() {
+        let dir = tree(&[("f", "")]);
+        assert!(matches!(
+            walk(&dir.path().join("f"), &DiscoverOptions::default()),
+            Err(Error::Usage(_))
+        ));
+        assert!(matches!(
+            walk(&dir.path().join("nope"), &DiscoverOptions::default()),
+            Err(Error::Io { .. })
+        ));
+    }
 }

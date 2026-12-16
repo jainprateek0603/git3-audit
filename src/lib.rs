@@ -28,7 +28,7 @@ use cli::{Cli, Command};
 pub fn run(cli: Cli) -> Result<Exit, Error> {
     match cli.command {
         Command::Scan(args) => {
-            let options = ScanOptions { root: args.path };
+            let options = ScanOptions::new(args.path);
             let report = scan(&options)?;
             report::human::print(&report);
             Ok(if report.findings.is_empty() {

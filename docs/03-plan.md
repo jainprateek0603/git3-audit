@@ -98,9 +98,9 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 
 ### M1 — Scanner core · Dec 14–27 · 9 pd
 
-- [ ] `discover` (ignore walker, hidden on, `.git/` pruned, no symlinks, regular files only, size cap).
-- [ ] `classify` (path + shebang).
-- [ ] `source` (bytes, BOM, CRLF-aware `LineIndex`, lossy decode flag).
+- [x] `discover` (ignore walker, hidden on, `.git/` pruned, no symlinks, regular files only, size cap). Done 2026-12-16: plus `.git3-audit-ignore`, `--include-git-hooks` option, bare-repo tree facts (objects/ skipped). Open: NFC path normalisation; parallel walk with the engine.
+- [x] `classify` (path + shebang). Done 2026-12-16: arch §6.2 table, `action.yml` needs `runs:`, Tcl `exec wish` trick excluded (spike 1).
+- [x] `source` (bytes, BOM, CRLF-aware `LineIndex`, lossy decode flag). Done 2026-12-16: binary sniff, size cap re-checked after read, code-point columns.
 - [ ] `prefilter` (Aho-Corasick anchors).
 - [ ] `engine` (rayon, per-file `catch_unwind`, deterministic sort).
 - [ ] `extract`: shell, GitHub Actions/GitLab/generic YAML, Dockerfile, gitconfig → regions with span maps; execution units.
