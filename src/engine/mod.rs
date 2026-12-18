@@ -8,6 +8,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use rayon::prelude::*;
 
+use crate::analyze;
 use crate::classify::{self, FileKind};
 use crate::discover::{self, DiscoverOptions, TreeFact};
 use crate::extract::{self, Extracted};
@@ -51,6 +52,13 @@ pub struct ScanReport {
     /// Execution units and regions extracted.
     pub units: usize,
     pub regions: usize,
+    /// git invocations found; how many were parse-degraded (lexer fallback,
+    /// parse error, approximate spans: corpus metric R3, target ≤ 2%); how
+    /// many call git through a variable (`"$GIT" …`).
+    pub git_calls: usize,
+    pub git_calls_degraded: usize,
+    pub git_calls_dynamic: usize,
+    pub events: usize,
     pub tree_facts: Vec<TreeFact>,
     /// Problems that are not findings (parse fallbacks, limits, internal errors).
     pub diagnostics: Vec<FileDiag>,
@@ -116,9 +124,13 @@ pub fn scan(options: &ScanOptions) -> Result<ScanReport, Error> {
                 report.lossy += usize::from(f.lossy);
                 match f.extracted {
                     None => report.no_anchor += 1,
-                    Some(ex) => {
+                    Some((ex, stats)) => {
                         report.units += ex.units.len();
                         report.regions += ex.regions().count();
+                        report.git_calls += stats.git_calls;
+                        report.git_calls_degraded += stats.degraded;
+                        report.git_calls_dynamic += stats.dynamic;
+                        report.events += stats.events;
                         for d in ex.diags {
                             report.diagnostics.push(FileDiag {
                                 path: cand.rel.clone(),
@@ -150,7 +162,15 @@ struct Scanned {
     kind: FileKind,
     lossy: bool,
     /// `None`: no prefilter anchor, extraction skipped.
-    extracted: Option<Extracted>,
+    extracted: Option<(Extracted, Stats)>,
+}
+
+#[derive(Default)]
+struct Stats {
+    git_calls: usize,
+    degraded: usize,
+    dynamic: usize,
+    events: usize,
 }
 
 fn process(cand: &discover::FileCandidate, max: u64, pre: &Prefilter) -> Outcome {
@@ -158,9 +178,20 @@ fn process(cand: &discover::FileCandidate, max: u64, pre: &Prefilter) -> Outcome
         Ok(f) => f,
         Err(reason) => return Outcome::Skipped(reason),
     };
-    let extracted = pre
-        .hit(&f.source.text)
-        .then(|| extract::extract(f.kind, &f.source));
+    let extracted = pre.hit(&f.source.text).then(|| {
+        let ex = extract::extract(f.kind, &f.source);
+        let mut stats = Stats::default();
+        for unit in &ex.units {
+            let uf = analyze::analyze_unit(unit);
+            for facts in &uf.regions {
+                stats.git_calls += facts.git_calls.len();
+                stats.degraded += facts.git_calls.iter().filter(|g| g.degraded).count();
+                stats.dynamic += facts.git_calls.iter().filter(|g| g.dynamic_exe).count();
+            }
+            stats.events += uf.events.len();
+        }
+        (ex, stats)
+    });
     Outcome::Scanned(Scanned {
         kind: f.kind,
         lossy: f.source.lossy,
@@ -230,6 +261,7 @@ mod tests {
         assert_eq!(r.lossy, 1);
         assert_eq!(r.no_anchor, 1, "ci.yml has no git anchor");
         assert_eq!(r.regions, 2, "deploy + bad.sh");
+        assert_eq!(r.git_calls, 1, "deploy: git init");
     }
 
     #[test]
@@ -247,5 +279,10 @@ mod tests {
         assert_eq!(r.diagnostics[0].code, "yaml-parse");
         assert_eq!(r.diagnostics[0].path, ".github/workflows/a.yml");
         assert_eq!(r.regions, 1);
+        assert_eq!(
+            (r.git_calls, r.git_calls_degraded),
+            (1, 1),
+            "fallback is degraded"
+        );
     }
 }

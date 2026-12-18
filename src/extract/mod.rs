@@ -49,6 +49,9 @@ pub struct Region {
     /// Extracted by a fallback path (e.g. YAML the parser rejected) or with a
     /// dialect we only approximate (zsh): confidence −1.
     pub degraded: bool,
+    /// Starts a fresh shell (cwd and env reset). `false` when it continues the
+    /// previous region's session (GitLab `before_script` + `script`).
+    pub new_session: bool,
 }
 
 /// A sequence of regions that share one shell session.
@@ -89,6 +92,7 @@ pub fn extract(kind: FileKind, src: &Source) -> Extracted {
                 origin: String::new(),
                 approx: false,
                 degraded,
+                new_session: true,
             }],
         }],
         diags: Vec::new(),

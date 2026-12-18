@@ -14,6 +14,7 @@ pub(super) fn extract(src: &str) -> Extracted {
             origin: String::new(),
             approx: false,
             degraded: false,
+            new_session: true,
         }],
     }];
     let mut in_alias = false;
@@ -62,6 +63,7 @@ pub(super) fn extract(src: &str) -> Extracted {
                 origin: format!("alias.{}", key.trim()),
                 approx,
                 degraded: false,
+                new_session: true,
             }],
         });
     }

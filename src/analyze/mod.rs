@@ -1,3 +1,228 @@
-//! Analysis: regions to facts (`GitCall`, `CommandCall`, `FileAccess`, literals) and
-//! execution units to events (pins, cwd tracking). Shell via tree-sitter-bash with a
-//! lexical fallback; git-dir path normalisation.
+//! Analysis: regions → facts (`CommandCall`, `GitCall`, `FileAccess`) and
+//! execution units → events with pins and cwd tracking (arch §6.3).
+//!
+//! Shell goes through tree-sitter-bash with a quote-aware lexical fallback
+//! for statements the grammar cannot read. PowerShell and cmd use the
+//! lexer only (marked degraded) until the pwsh lexer lands (M3).
+//! All spans are byte ranges in the region's text; `Region::map` turns them
+//! into file offsets.
+
+use std::ops::Range;
+
+use crate::extract::{Lang, Region, Unit};
+
+mod access;
+mod events;
+mod git;
+mod lex;
+pub mod paths;
+mod sh;
+
+pub use access::{AccessMode, AccessVia, FileAccess};
+pub use events::{Cwd, Event, EventAt, Pins, unit_events};
+pub use git::{ConfigPair, GitCall, GitGlobals, Via};
+pub use paths::PathExpr;
+
+/// Byte range in a region's text.
+pub type Span = Range<usize>;
+
+/// A shell word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    /// Value after quote removal; `None` when it depends on an expansion.
+    pub text: Option<String>,
+    /// Source text (capped at 256 bytes: deep nesting would make copies O(n²)).
+    pub raw: String,
+    pub span: Span,
+}
+
+impl Word {
+    pub fn is(&self, s: &str) -> bool {
+        self.text.as_deref() == Some(s)
+    }
+
+    /// Static text, or the raw source with outer quotes removed.
+    pub fn display(&self) -> &str {
+        match &self.text {
+            Some(t) => t,
+            None => self.raw.trim_matches(['"', '\'']),
+        }
+    }
+}
+
+/// One simple command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandCall {
+    /// `A=b cmd` prefixes.
+    pub env: Vec<(String, Word)>,
+    pub argv: Vec<Word>,
+    pub span: Span,
+    /// Read by the lexical fallback or under a parse error (confidence −1).
+    pub degraded: bool,
+    /// From a nested script (`sh -c '…'`, `eval`, heredoc fed to a shell).
+    pub nested: bool,
+    /// Enclosing subshell scopes, outermost first (`( … )`, `$( … )`, `sh -c`).
+    /// `cd` inside a scope does not leak out of it.
+    pub scopes: Vec<u32>,
+    /// `export`/`declare`/`readonly`/`local` statement (argv[0] is the keyword).
+    pub declaration: bool,
+}
+
+/// How well the region was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParseQuality {
+    /// ERROR/MISSING nodes.
+    pub errors: usize,
+    /// Parse hit the time budget; the region was lexed instead.
+    pub cancelled: bool,
+    /// Commands read by the lexical fallback.
+    pub lexed: usize,
+}
+
+/// Facts of one region.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub commands: Vec<CommandCall>,
+    pub git_calls: Vec<GitCall>,
+    pub accesses: Vec<FileAccess>,
+    pub quality: ParseQuality,
+}
+
+/// Facts of one execution unit: per region (same order) plus events.
+#[derive(Debug, Clone, Default)]
+pub struct UnitFacts {
+    pub regions: Vec<Facts>,
+    pub events: Vec<EventAt>,
+}
+
+/// Analyse one region.
+pub fn analyze_region(region: &Region) -> Facts {
+    let (commands, redirects, tests, quality) = match region.lang {
+        Lang::Sh => sh::commands(&region.text),
+        // Lexer only until M3; whole region degraded.
+        Lang::Pwsh | Lang::Cmd => {
+            let (cmds, redirects) = lex::commands(&region.text, 0..region.text.len());
+            let quality = ParseQuality {
+                lexed: cmds.len(),
+                ..ParseQuality::default()
+            };
+            (cmds, redirects, Vec::new(), quality)
+        }
+        Lang::GitConfig | Lang::Code(_) | Lang::Other => return Facts::default(),
+    };
+    let degraded_region = region.degraded || region.approx;
+    let mut facts = Facts {
+        quality,
+        ..Facts::default()
+    };
+    for (i, c) in commands.iter().enumerate() {
+        if let Some(mut g) = git::git_call(c, i) {
+            g.degraded |= degraded_region;
+            facts.git_calls.push(g);
+        }
+        facts.accesses.extend(access::from_command(c));
+    }
+    facts
+        .accesses
+        .extend(redirects.into_iter().filter_map(access::from_redirect));
+    facts
+        .accesses
+        .extend(tests.into_iter().map(access::from_test));
+    facts.accesses.sort_by_key(|a| a.span.start);
+    facts.commands = commands;
+    facts
+}
+
+/// Analyse every region of a unit, then derive its events.
+pub fn analyze_unit(unit: &Unit) -> UnitFacts {
+    let regions: Vec<Facts> = unit.regions.iter().map(analyze_region).collect();
+    let events = unit_events(unit, &regions);
+    UnitFacts { regions, events }
+}
+
+/// Redirect seen in a region (`2>>log`, `<in`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Redirect {
+    pub op: String,
+    pub target: Word,
+    pub degraded: bool,
+}
+
+/// `[ -f x ]`, `[[ -d x ]]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TestOp {
+    pub op: String,
+    pub target: Word,
+    pub degraded: bool,
+}
+
+/// Cut `s` to at most `max` bytes on a char boundary.
+pub(crate) fn cap(s: &str, max: usize) -> String {
+    let mut cut = s.len().min(max);
+    while !s.is_char_boundary(cut) {
+        cut -= 1; // `floor_char_boundary` is 1.91+; MSRV is 1.90
+    }
+    s[..cut].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extract::SpanMap;
+
+    fn region(lang: Lang, text: &str) -> Region {
+        Region {
+            lang,
+            text: text.into(),
+            map: SpanMap::identity(0),
+            origin: String::new(),
+            approx: false,
+            degraded: false,
+            new_session: true,
+        }
+    }
+
+    #[test]
+    fn shell_region_facts() {
+        let f = analyze_region(&region(
+            Lang::Sh,
+            "git init repo\ncat .git/HEAD > out.txt\n[ -f \"$GIT_DIR/MERGE_HEAD\" ] && sudo git -C repo whatchanged\n",
+        ));
+        let subs: Vec<_> = f
+            .git_calls
+            .iter()
+            .map(|g| g.sub_text().unwrap_or("?"))
+            .collect();
+        assert_eq!(subs, ["init", "whatchanged"]);
+        let acc: Vec<_> = f
+            .accesses
+            .iter()
+            .map(|a| (a.mode, a.path.git_rel.as_deref()))
+            .collect();
+        assert_eq!(
+            acc,
+            [
+                (AccessMode::Read, Some("HEAD")),
+                (AccessMode::Write, None),
+                (AccessMode::Exists, Some("MERGE_HEAD")),
+            ]
+        );
+        assert_eq!(f.quality, ParseQuality::default());
+    }
+
+    #[test]
+    fn pwsh_is_lexed_and_degraded() {
+        let f = analyze_region(&region(Lang::Pwsh, "git init x; Get-Content .git/HEAD\n"));
+        assert_eq!(f.git_calls.len(), 1);
+        assert!(f.git_calls[0].degraded);
+        assert_eq!(f.quality.lexed, 2);
+    }
+
+    #[test]
+    fn other_languages_have_no_shell_facts() {
+        assert_eq!(
+            analyze_region(&region(Lang::Other, "git init")),
+            Facts::default()
+        );
+    }
+}

@@ -248,6 +248,7 @@ fn region(src: &str, s: &Scalar, lang: Lang, gha: bool) -> Region {
         origin: fmt_path(&s.path),
         approx,
         degraded: false,
+        new_session: true,
     }
 }
 
@@ -413,8 +414,17 @@ fn gitlab(src: &str, scalars: &[Scalar], push: &mut impl FnMut(String, Region)) 
         } else {
             &own_after
         };
-        for s in before.iter().chain(&script).chain(after.iter()) {
-            push(job.to_string(), region(src, s, Lang::Sh, false));
+        // before_script + script run in one shell; after_script in a new one.
+        let main = before.iter().chain(&script);
+        for (k, s) in main.enumerate() {
+            let mut r = region(src, s, Lang::Sh, false);
+            r.new_session = k == 0;
+            push(job.to_string(), r);
+        }
+        for (k, s) in after.iter().enumerate() {
+            let mut r = region(src, s, Lang::Sh, false);
+            r.new_session = k == 0;
+            push(job.to_string(), r);
         }
     }
 }
@@ -507,6 +517,7 @@ fn fallback_region(text: String, map: SpanMap, origin: String) -> Region {
         origin,
         approx: false,
         degraded: true,
+        new_session: true,
     }
 }
 

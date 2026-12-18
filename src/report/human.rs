@@ -30,6 +30,12 @@ pub fn render(report: &ScanReport) -> String {
         out.push_str(&format!(" ({kinds})"));
     }
     out.push('\n');
+    if report.git_calls > 0 {
+        out.push_str(&format!(
+            "git calls: {} ({} parse-degraded, {} via a variable)\n",
+            report.git_calls, report.git_calls_degraded, report.git_calls_dynamic
+        ));
+    }
     if report.no_anchor > 0 {
         out.push_str(&format!("no git reference: {}\n", report.no_anchor));
     }

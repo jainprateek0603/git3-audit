@@ -161,6 +161,7 @@ fn push_region(
         origin: format!("{what} (line {line})"),
         approx: false,
         degraded: false,
+        new_session: true,
     });
 }
 
