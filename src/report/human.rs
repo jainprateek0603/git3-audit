@@ -5,6 +5,9 @@ use crate::ScanReport;
 /// Print the report to stdout.
 pub fn print(report: &ScanReport) {
     print!("{}", render(report));
+    for d in &report.diagnostics {
+        eprintln!("note[{}]: {}: {}", d.code, d.path, d.message);
+    }
 }
 
 /// Findings count, then a coverage footer so a clean result is never silent
@@ -27,6 +30,9 @@ pub fn render(report: &ScanReport) -> String {
         out.push_str(&format!(" ({kinds})"));
     }
     out.push('\n');
+    if report.no_anchor > 0 {
+        out.push_str(&format!("no git reference: {}\n", report.no_anchor));
+    }
     if !report.skipped.is_empty() {
         let skipped = join(report.skipped.iter().map(|(k, n)| format!("{k} {n}")));
         out.push_str(&format!("not scanned: {skipped}\n"));

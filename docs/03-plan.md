@@ -98,12 +98,12 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 
 ### M1 — Scanner core · Dec 14–27 · 9 pd
 
-- [x] `discover` (ignore walker, hidden on, `.git/` pruned, no symlinks, regular files only, size cap). Done 2026-12-16: plus `.git3-audit-ignore`, `--include-git-hooks` option, bare-repo tree facts (objects/ skipped). Open: NFC path normalisation; parallel walk with the engine.
+- [x] `discover` (ignore walker, hidden on, `.git/` pruned, no symlinks, regular files only, size cap). Done 2026-12-16: plus `.git3-audit-ignore`, `--include-git-hooks` option, bare-repo tree facts (objects/ skipped). Parallel walk done 2026-12-18 (60k files: 4.5 s → 0.8 s). Open: NFC path normalisation.
 - [x] `classify` (path + shebang). Done 2026-12-16: arch §6.2 table, `action.yml` needs `runs:`, Tcl `exec wish` trick excluded (spike 1).
 - [x] `source` (bytes, BOM, CRLF-aware `LineIndex`, lossy decode flag). Done 2026-12-16: binary sniff, size cap re-checked after read, code-point columns.
-- [ ] `prefilter` (Aho-Corasick anchors).
-- [ ] `engine` (rayon, per-file `catch_unwind`, deterministic sort).
-- [ ] `extract`: shell, GitHub Actions/GitLab/generic YAML, Dockerfile, gitconfig → regions with span maps; execution units.
+- [x] `prefilter` (Aho-Corasick anchors). Done 2026-12-18: default anchor set until rules carry their own; 75% of a 41k-file crate corpus skips extraction.
+- [x] `engine` (rayon, per-file `catch_unwind`, deterministic sort). Done 2026-12-18: panics become `internal` diagnostics; diagnostics to stderr. 60k-file tree (Windows, warm cache, 16 threads): ~4 s.
+- [x] `extract`: shell, GitHub Actions/GitLab/generic YAML, Dockerfile, gitconfig → regions with span maps; execution units. Done 2026-12-18: Spike 2 mapper ported with per-scalar verify (`approx` on mismatch); GHA shell resolution (step → job → workflow → runner OS); GitLab default/job scripts, `!reference` skipped; line-based fallback for YAML saphyr rejects (`yaml-parse` diagnostic); Dockerfile stages, continuations, BuildKit flags, exec form, heredocs, `SHELL`, `# escape=`; gitconfig `!` aliases.
 - [ ] `analyze`: tree-sitter → `GitCall`, `CommandCall`, `FileAccess`, `UnitEvents`; git-dir path normalisation.
 - [ ] Outputs: human (annotate-snippets) + JSON v1. Inline directives + `.git3-audit.toml` (deny unknown keys). Exit codes.
 - [ ] **Rules batch A** (literal/structural): G3401–G3407, G3101–G3105.

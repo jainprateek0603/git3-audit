@@ -4,10 +4,19 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use std::panic::{self, AssertUnwindSafe};
+
+use rayon::prelude::*;
+
 use crate::classify::{self, FileKind};
 use crate::discover::{self, DiscoverOptions, TreeFact};
+use crate::extract::{self, Extracted};
 use crate::source::Source;
 use crate::{Error, source};
+
+mod prefilter;
+
+pub use prefilter::{DEFAULT_ANCHORS, Prefilter};
 
 /// Options for one scan.
 #[derive(Debug, Clone)]
@@ -37,7 +46,14 @@ pub struct ScanReport {
     pub skipped: BTreeMap<&'static str, usize>,
     /// Scanned files decoded lossily (invalid UTF-8).
     pub lossy: usize,
+    /// Scanned files without any prefilter anchor (not extracted).
+    pub no_anchor: usize,
+    /// Execution units and regions extracted.
+    pub units: usize,
+    pub regions: usize,
     pub tree_facts: Vec<TreeFact>,
+    /// Problems that are not findings (parse fallbacks, limits, internal errors).
+    pub diagnostics: Vec<FileDiag>,
     /// Findings, sorted by path, line, column, rule.
     pub findings: Vec<Finding>,
 }
@@ -51,6 +67,14 @@ pub struct Finding {
     pub code: &'static str,
 }
 
+/// A diagnostic attached to a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiag {
+    pub path: String,
+    pub code: &'static str,
+    pub message: String,
+}
+
 /// A file ready for extraction.
 #[derive(Debug)]
 pub struct LoadedFile {
@@ -60,6 +84,10 @@ pub struct LoadedFile {
 }
 
 /// Scan a tree. Never executes git or repository code.
+///
+/// Per file (in parallel): load → classify → prefilter → extract. Each file
+/// runs under `catch_unwind`: a panic becomes an `internal` diagnostic for
+/// that file and the scan continues (T5). Results are merged in path order.
 pub fn scan(options: &ScanOptions) -> Result<ScanReport, Error> {
     let found = discover::walk(&options.root, &options.discover)?;
     let mut report = ScanReport {
@@ -69,20 +97,82 @@ pub fn scan(options: &ScanOptions) -> Result<ScanReport, Error> {
     for (skip, n) in &found.skipped {
         *report.skipped.entry(skip.as_str()).or_default() += n;
     }
-    let mut loaded = Vec::new();
-    for cand in &found.files {
-        match load(cand, options.discover.max_file_bytes) {
-            Ok(file) => loaded.push(file),
-            Err(reason) => *report.skipped.entry(reason).or_default() += 1,
+    let pre = Prefilter::default();
+    let max = options.discover.max_file_bytes;
+    let outcomes: Vec<Outcome> = found
+        .files
+        .par_iter()
+        .map(|cand| {
+            panic::catch_unwind(AssertUnwindSafe(|| process(cand, max, &pre)))
+                .unwrap_or_else(|p| Outcome::Panicked(panic_message(&p)))
+        })
+        .collect();
+    for (cand, out) in found.files.iter().zip(outcomes) {
+        match out {
+            Outcome::Skipped(reason) => *report.skipped.entry(reason).or_default() += 1,
+            Outcome::Scanned(f) => {
+                report.files_scanned += 1;
+                *report.by_kind.entry(f.kind.name()).or_default() += 1;
+                report.lossy += usize::from(f.lossy);
+                match f.extracted {
+                    None => report.no_anchor += 1,
+                    Some(ex) => {
+                        report.units += ex.units.len();
+                        report.regions += ex.regions().count();
+                        for d in ex.diags {
+                            report.diagnostics.push(FileDiag {
+                                path: cand.rel.clone(),
+                                code: d.code,
+                                message: d.message,
+                            });
+                        }
+                    }
+                }
+            }
+            Outcome::Panicked(msg) => report.diagnostics.push(FileDiag {
+                path: cand.rel.clone(),
+                code: "internal",
+                message: format!("internal error, file skipped: {msg}"),
+            }),
         }
-    }
-    for f in &loaded {
-        report.files_scanned += 1;
-        *report.by_kind.entry(f.kind.name()).or_default() += 1;
-        report.lossy += usize::from(f.source.lossy);
     }
     report.findings.sort();
     Ok(report)
+}
+
+enum Outcome {
+    Skipped(&'static str),
+    Scanned(Scanned),
+    Panicked(String),
+}
+
+struct Scanned {
+    kind: FileKind,
+    lossy: bool,
+    /// `None`: no prefilter anchor, extraction skipped.
+    extracted: Option<Extracted>,
+}
+
+fn process(cand: &discover::FileCandidate, max: u64, pre: &Prefilter) -> Outcome {
+    let f = match load(cand, max) {
+        Ok(f) => f,
+        Err(reason) => return Outcome::Skipped(reason),
+    };
+    let extracted = pre
+        .hit(&f.source.text)
+        .then(|| extract::extract(f.kind, &f.source));
+    Outcome::Scanned(Scanned {
+        kind: f.kind,
+        lossy: f.source.lossy,
+        extracted,
+    })
+}
+
+fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
 }
 
 /// Load and classify one candidate. Files whose extension already rules them
@@ -129,7 +219,7 @@ mod tests {
         w("logo.png", b"\x89PNG\0\0");
         w("README.md", b"# x\n");
         w("bin.sh", b"\0\0\0");
-        w("bad.sh", b"echo \xff\n");
+        w("bad.sh", b"echo \xff git\n");
         let r = scan(&ScanOptions::new(dir.path())).unwrap();
         assert_eq!(r.files_scanned, 3);
         assert_eq!(r.by_kind["shell"], 2);
@@ -138,5 +228,24 @@ mod tests {
         assert_eq!(r.skipped["docs"], 1);
         assert_eq!(r.skipped["binary"], 1);
         assert_eq!(r.lossy, 1);
+        assert_eq!(r.no_anchor, 1, "ci.yml has no git anchor");
+        assert_eq!(r.regions, 2, "deploy + bad.sh");
+    }
+
+    #[test]
+    fn yaml_fallback_is_a_diagnostic() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = dir.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("a.yml"),
+            "jobs:\n  x: [\n  ]\n  steps:\n    - run: git init\n",
+        )
+        .unwrap();
+        let r = scan(&ScanOptions::new(dir.path())).unwrap();
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].code, "yaml-parse");
+        assert_eq!(r.diagnostics[0].path, ".github/workflows/a.yml");
+        assert_eq!(r.regions, 1);
     }
 }

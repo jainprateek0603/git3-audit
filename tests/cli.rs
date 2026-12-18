@@ -63,6 +63,6 @@ fn scan_reports_coverage() {
         .assert()
         .code(0)
         .stdout(
-            "0 findings\nscanned 2 files (github-workflow 1, shell 1)\nnot scanned: unclassified 1\n",
+            "0 findings\nscanned 2 files (github-workflow 1, shell 1)\nno git reference: 1\nnot scanned: unclassified 1\n",
         );
 }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use ignore::WalkBuilder;
+use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
 
 use crate::Error;
 
@@ -155,53 +155,108 @@ pub fn walk(root: &Path, opts: &DiscoverOptions) -> Result<Discovery, Error> {
             true
         });
 
+    // Parallel walk: each worker keeps its own batch, merged at the end.
+    let max = opts.max_file_bytes;
+    let batches: Batches = Mutex::default();
+    builder.threads(0).build_parallel().visit(&mut Collector {
+        root,
+        max,
+        batches: &batches,
+    });
     let mut out = Discovery::default();
-    for entry in builder.build() {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => {
-                *out.skipped.entry(WalkSkip::Error).or_default() += 1;
-                continue;
-            }
-        };
-        let Some(ft) = entry.file_type() else {
-            continue; // stdin; not produced by a directory walk
-        };
-        if ft.is_dir() {
-            continue;
+    for (files, skipped) in batches.into_inner().expect("batches lock") {
+        out.files.extend(files);
+        for (k, n) in skipped {
+            *out.skipped.entry(k).or_default() += n;
         }
-        let skip = if ft.is_symlink() {
-            Some(WalkSkip::Symlink)
-        } else if !ft.is_file() {
-            Some(WalkSkip::Special)
-        } else {
-            None
-        };
-        if let Some(s) = skip {
-            *out.skipped.entry(s).or_default() += 1;
-            continue;
-        }
-        let len = match entry.metadata() {
-            Ok(m) => m.len(),
-            Err(_) => {
-                *out.skipped.entry(WalkSkip::Error).or_default() += 1;
-                continue;
-            }
-        };
-        if len > opts.max_file_bytes {
-            *out.skipped.entry(WalkSkip::TooLarge).or_default() += 1;
-            continue;
-        }
-        out.files.push(FileCandidate {
-            rel: rel_string(root, entry.path()),
-            abs: entry.into_path(),
-            len,
-        });
     }
     out.files.sort();
     out.tree_facts = std::mem::take(&mut *facts.lock().expect("facts lock"));
     out.tree_facts.sort();
     Ok(out)
+}
+
+type Batches = Mutex<Vec<(Vec<FileCandidate>, BTreeMap<WalkSkip, usize>)>>;
+
+struct Collector<'a> {
+    root: &'a Path,
+    max: u64,
+    batches: &'a Batches,
+}
+
+impl<'s> ParallelVisitorBuilder<'s> for Collector<'s> {
+    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
+        Box::new(Worker {
+            root: self.root,
+            max: self.max,
+            batches: self.batches,
+            files: Vec::new(),
+            skipped: BTreeMap::new(),
+        })
+    }
+}
+
+struct Worker<'a> {
+    root: &'a Path,
+    max: u64,
+    batches: &'a Batches,
+    files: Vec<FileCandidate>,
+    skipped: BTreeMap<WalkSkip, usize>,
+}
+
+impl ParallelVisitor for Worker<'_> {
+    fn visit(&mut self, entry: Result<DirEntry, ignore::Error>) -> WalkState {
+        match select(entry, self.root, self.max) {
+            Some(Ok(c)) => self.files.push(c),
+            Some(Err(s)) => *self.skipped.entry(s).or_default() += 1,
+            None => {}
+        }
+        WalkState::Continue
+    }
+}
+
+impl Drop for Worker<'_> {
+    fn drop(&mut self) {
+        let batch = (
+            std::mem::take(&mut self.files),
+            std::mem::take(&mut self.skipped),
+        );
+        if let Ok(mut b) = self.batches.lock() {
+            b.push(batch);
+        }
+    }
+}
+
+/// One walker entry → candidate, skip reason, or nothing (directories).
+fn select(
+    entry: Result<DirEntry, ignore::Error>,
+    root: &Path,
+    max: u64,
+) -> Option<Result<FileCandidate, WalkSkip>> {
+    let Ok(entry) = entry else {
+        return Some(Err(WalkSkip::Error));
+    };
+    let ft = entry.file_type()?; // None: stdin, not produced by a directory walk
+    if ft.is_dir() {
+        return None;
+    }
+    if ft.is_symlink() {
+        return Some(Err(WalkSkip::Symlink));
+    }
+    if !ft.is_file() {
+        return Some(Err(WalkSkip::Special));
+    }
+    let Ok(meta) = entry.metadata() else {
+        return Some(Err(WalkSkip::Error));
+    };
+    if meta.len() > max {
+        return Some(Err(WalkSkip::TooLarge));
+    }
+    Some(Ok(FileCandidate {
+        rel: rel_string(root, entry.path()),
+        len: meta.len(),
+        abs: entry.into_path(),
+    }))
 }
 
 /// `HEAD` file + `objects/` + `refs/` (refs may be a file under reftable).

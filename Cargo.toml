@@ -18,9 +18,12 @@ name = "git3-audit"
 path = "src/main.rs"
 
 [dependencies]
+aho-corasick = "1"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.25"
+rayon = "1.12"
+saphyr-parser = "0.4.1"
 thiserror = "2.0.21"
 
 [dev-dependencies]
