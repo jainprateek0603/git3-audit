@@ -1,0 +1,148 @@
+---
+source: src/engine/mod.rs
+expression: "crate::report::json::render(&r)"
+---
+{
+  "schema_version": 1,
+  "tool": {
+    "name": "git3-audit",
+    "version": "0.0.0",
+    "rules_snapshot": {
+      "git_next": "v2.98.0-rc1",
+      "breaking_changes_blob": null
+    }
+  },
+  "summary": {
+    "findings": 3,
+    "by_severity": {
+      "error": 3,
+      "note": 0,
+      "warning": 0
+    },
+    "suppressed": {
+      "config": 0,
+      "inline": 2
+    },
+    "below_confidence": 0,
+    "rules_run": 1,
+    "files_scanned": 3,
+    "by_kind": {
+      "github-workflow": 1,
+      "shell": 2
+    },
+    "skipped": {},
+    "no_git_reference": 0,
+    "lossy_utf8": 0,
+    "git_calls": 5,
+    "git_calls_degraded": 0,
+    "git_calls_dynamic": 0
+  },
+  "findings": [
+    {
+      "code": "G3998",
+      "slug": "test-init",
+      "severity": "error",
+      "confidence": "high",
+      "status": "enforced",
+      "path": ".github/workflows/ci.yml",
+      "start": {
+        "line": 7,
+        "column": 11
+      },
+      "end": {
+        "line": 7,
+        "column": 24
+      },
+      "title": "test: git init",
+      "message": "`git init` without an object format",
+      "snippet": "          git init site",
+      "fix": {
+        "id": "portable",
+        "text": "use `git -c init.defaultObjectFormat=sha1 init`",
+        "replacement": null,
+        "min_git": "1.0.0"
+      },
+      "also": [
+        {
+          "id": "flag",
+          "text": "add `--object-format=sha1`",
+          "replacement": null,
+          "min_git": "2.27.0"
+        }
+      ],
+      "related": [],
+      "fingerprint": "d39e414dcdd0097762cde0a42159d468"
+    },
+    {
+      "code": "G3998",
+      "slug": "test-init",
+      "severity": "error",
+      "confidence": "high",
+      "status": "enforced",
+      "path": "legacy/old.sh",
+      "start": {
+        "line": 1,
+        "column": 1
+      },
+      "end": {
+        "line": 1,
+        "column": 9
+      },
+      "title": "test: git init",
+      "message": "`git init` without an object format",
+      "snippet": "git init",
+      "fix": {
+        "id": "portable",
+        "text": "use `git -c init.defaultObjectFormat=sha1 init`",
+        "replacement": null,
+        "min_git": "1.0.0"
+      },
+      "also": [
+        {
+          "id": "flag",
+          "text": "add `--object-format=sha1`",
+          "replacement": null,
+          "min_git": "2.27.0"
+        }
+      ],
+      "related": [],
+      "fingerprint": "f025273e1df05362fa6a262c2f3a47e0"
+    },
+    {
+      "code": "G3998",
+      "slug": "test-init",
+      "severity": "error",
+      "confidence": "high",
+      "status": "enforced",
+      "path": "scripts/a.sh",
+      "start": {
+        "line": 5,
+        "column": 1
+      },
+      "end": {
+        "line": 5,
+        "column": 15
+      },
+      "title": "test: git init",
+      "message": "`git init` without an object format",
+      "snippet": "git init three",
+      "fix": {
+        "id": "portable",
+        "text": "use `git -c init.defaultObjectFormat=sha1 init`",
+        "replacement": null,
+        "min_git": "1.0.0"
+      },
+      "also": [
+        {
+          "id": "flag",
+          "text": "add `--object-format=sha1`",
+          "replacement": null,
+          "min_git": "2.27.0"
+        }
+      ],
+      "related": [],
+      "fingerprint": "e0dbd4584efc55461c528f3d130fea3f"
+    }
+  ],
+  "diagnostics": []
+}

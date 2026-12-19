@@ -4,6 +4,11 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::config::FailOn;
+use crate::report::Sink;
+use crate::rules::Confidence;
+use crate::version::GitVersion;
+
 /// Find the assumptions in your scripts, CI and hooks that Git 3.0 breaks.
 #[derive(Debug, Parser)]
 #[command(name = "git3-audit", version, about, long_about = None)]
@@ -38,6 +43,28 @@ pub struct ScanArgs {
     /// Root of the tree to scan.
     #[arg(default_value = ".")]
     pub path: PathBuf,
+    /// Report sink, repeatable: human or json, optionally `=<file>`
+    /// (default: human to stdout).
+    #[arg(long = "report", value_name = "FMT[=PATH]")]
+    pub reports: Vec<Sink>,
+    /// Exit 1 on findings at or above this severity: error, warning, note, never.
+    #[arg(long, value_name = "LEVEL")]
+    pub fail_on: Option<FailOn>,
+    /// Hide findings below this confidence: high, medium, low.
+    #[arg(long, value_name = "LEVEL")]
+    pub min_confidence: Option<Confidence>,
+    /// Oldest Git the fixes must work on (default 2.25).
+    #[arg(long, value_name = "VERSION")]
+    pub min_git: Option<GitVersion>,
+    /// Use this config file instead of `<PATH>/.git3-audit.toml`.
+    #[arg(long, value_name = "FILE", conflicts_with = "no_config")]
+    pub config: Option<PathBuf>,
+    /// Ignore `<PATH>/.git3-audit.toml`.
+    #[arg(long)]
+    pub no_config: bool,
+    /// Ignore `git3-audit: ignore[…]` comments (audits of untrusted changes).
+    #[arg(long)]
+    pub no_inline_ignores: bool,
 }
 
 #[cfg(test)]
@@ -48,6 +75,39 @@ mod tests {
     #[test]
     fn cli_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn scan_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "git3-audit",
+            "scan",
+            "repo",
+            "--report",
+            "json=r.json",
+            "--report",
+            "human",
+            "--fail-on",
+            "warning",
+            "--min-confidence",
+            "low",
+            "--min-git",
+            "2.28",
+            "--no-inline-ignores",
+        ])
+        .unwrap();
+        let Command::Scan(a) = cli.command else {
+            panic!("not scan")
+        };
+        assert_eq!(a.reports.len(), 2);
+        assert_eq!(a.fail_on, Some(FailOn::Warning));
+        assert_eq!(a.min_confidence, Some(Confidence::Low));
+        assert_eq!(a.min_git, Some(GitVersion::new(2, 28, 0)));
+        assert!(a.no_inline_ignores);
+        assert!(Cli::try_parse_from(["git3-audit", "scan", "--fail-on", "x"]).is_err());
+        assert!(
+            Cli::try_parse_from(["git3-audit", "scan", "--config", "a", "--no-config"]).is_err()
+        );
     }
 
     #[test]

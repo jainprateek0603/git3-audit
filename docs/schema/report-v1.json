@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jainprateek0603/git3-audit/docs/schema/report-v1.json",
+  "title": "git3-audit JSON report, schema_version 1",
+  "description": "Output of `git3-audit scan --report json`. Pre-1.0: fields may still be added; frozen at v1.0.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "tool", "summary", "findings", "diagnostics"],
+  "properties": {
+    "schema_version": { "type": "integer", "enum": [1] },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "rules_snapshot"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "rules_snapshot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["git_next", "breaking_changes_blob"],
+          "properties": {
+            "git_next": { "type": "string" },
+            "breaking_changes_blob": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findings", "by_severity", "suppressed", "below_confidence", "rules_run",
+        "files_scanned", "by_kind", "skipped", "no_git_reference", "lossy_utf8",
+        "git_calls", "git_calls_degraded", "git_calls_dynamic"
+      ],
+      "properties": {
+        "findings": { "type": "integer" },
+        "by_severity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["error", "warning", "note"],
+          "properties": {
+            "error": { "type": "integer" },
+            "warning": { "type": "integer" },
+            "note": { "type": "integer" }
+          }
+        },
+        "suppressed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["config", "inline"],
+          "properties": {
+            "config": { "type": "integer" },
+            "inline": { "type": "integer" }
+          }
+        },
+        "below_confidence": { "type": "integer" },
+        "rules_run": { "type": "integer" },
+        "files_scanned": { "type": "integer" },
+        "by_kind": { "type": "object", "additionalProperties": { "type": "integer" } },
+        "skipped": { "type": "object", "additionalProperties": { "type": "integer" } },
+        "no_git_reference": { "type": "integer" },
+        "lossy_utf8": { "type": "integer" },
+        "git_calls": { "type": "integer" },
+        "git_calls_degraded": { "type": "integer" },
+        "git_calls_dynamic": { "type": "integer" }
+      }
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "code", "message"],
+        "properties": {
+          "path": { "type": "string" },
+          "code": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "pos": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line", "column"],
+      "properties": {
+        "line": { "type": "integer", "description": "1-based" },
+        "column": { "type": "integer", "description": "1-based, Unicode code points" }
+      }
+    },
+    "fix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text", "replacement", "min_git"],
+      "properties": {
+        "id": { "type": "string" },
+        "text": { "type": "string" },
+        "replacement": { "type": ["string", "null"] },
+        "min_git": { "type": "string" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code", "slug", "severity", "confidence", "status", "path", "start", "end",
+        "title", "message", "snippet", "fix", "also", "related", "fingerprint"
+      ],
+      "properties": {
+        "code": { "type": "string" },
+        "slug": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warning", "note"] },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["enforced", "announced", "proposed", "already-broken"] },
+        "path": { "type": "string", "description": "scan-root relative, `/` separated" },
+        "start": { "$ref": "#/$defs/pos" },
+        "end": { "$ref": "#/$defs/pos", "description": "exclusive" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "snippet": { "type": "string" },
+        "fix": { "oneOf": [{ "$ref": "#/$defs/fix" }, { "type": "null" }] },
+        "also": { "type": "array", "items": { "$ref": "#/$defs/fix" } },
+        "related": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "start", "message"],
+            "properties": {
+              "path": { "type": "string" },
+              "start": { "$ref": "#/$defs/pos" },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+      }
+    }
+  }
+}

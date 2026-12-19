@@ -1,5 +1,5 @@
-//! Scan engine: discover → load → classify, then (M1, later) prefilter,
-//! extract, analyze and rules. Findings are sorted deterministically.
+//! Scan engine: discover → load → classify → prefilter → extract → analyze →
+//! rules → findings (policy, suppression). Output is deterministic.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -10,11 +10,14 @@ use rayon::prelude::*;
 
 use crate::analyze;
 use crate::classify::{self, FileKind};
+use crate::config::Policy;
 use crate::discover::{self, DiscoverOptions, TreeFact};
 use crate::extract::{self, Extracted};
+use crate::rules::{self, FileCtx, Finding, Rule, Sink, UnitCtx};
 use crate::source::Source;
 use crate::{Error, source};
 
+mod findings;
 mod prefilter;
 
 pub use prefilter::{DEFAULT_ANCHORS, Prefilter};
@@ -25,6 +28,7 @@ pub struct ScanOptions {
     /// Root of the tree to scan.
     pub root: PathBuf,
     pub discover: DiscoverOptions,
+    pub policy: Policy,
 }
 
 impl ScanOptions {
@@ -32,8 +36,18 @@ impl ScanOptions {
         ScanOptions {
             root: root.into(),
             discover: DiscoverOptions::default(),
+            policy: Policy::default(),
         }
     }
+}
+
+/// Findings removed by policy, per mechanism (report transparency, arch §6.6).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Suppressed {
+    /// `[[ignore]]` entries in the config.
+    pub config: usize,
+    /// `git3-audit: ignore[…]` directives.
+    pub inline: usize,
 }
 
 /// Result of one scan.
@@ -64,15 +78,11 @@ pub struct ScanReport {
     pub diagnostics: Vec<FileDiag>,
     /// Findings, sorted by path, line, column, rule.
     pub findings: Vec<Finding>,
-}
-
-/// One finding. Placeholder until rules land.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Finding {
-    pub path: String,
-    pub line: u32,
-    pub column: u32,
-    pub code: &'static str,
+    pub suppressed: Suppressed,
+    /// Findings under `min_confidence` (not shown).
+    pub below_confidence: usize,
+    /// Rules that ran (enabled by policy).
+    pub rules_run: usize,
 }
 
 /// A diagnostic attached to a file.
@@ -97,9 +107,21 @@ pub struct LoadedFile {
 /// runs under `catch_unwind`: a panic becomes an `internal` diagnostic for
 /// that file and the scan continues (T5). Results are merged in path order.
 pub fn scan(options: &ScanOptions) -> Result<ScanReport, Error> {
+    scan_with(options, rules::RULES)
+}
+
+/// [`scan`] with an explicit rule set (tests, `xtask corpus`).
+pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanReport, Error> {
+    let rules: Vec<&dyn Rule> = all_rules
+        .iter()
+        .copied()
+        .filter(|r| !options.policy.is_off(r.meta().code))
+        .collect();
+    let policy = &options.policy;
     let found = discover::walk(&options.root, &options.discover)?;
     let mut report = ScanReport {
         tree_facts: found.tree_facts,
+        rules_run: rules.len(),
         ..ScanReport::default()
     };
     for (skip, n) in &found.skipped {
@@ -111,8 +133,10 @@ pub fn scan(options: &ScanOptions) -> Result<ScanReport, Error> {
         .files
         .par_iter()
         .map(|cand| {
-            panic::catch_unwind(AssertUnwindSafe(|| process(cand, max, &pre)))
-                .unwrap_or_else(|p| Outcome::Panicked(panic_message(&p)))
+            panic::catch_unwind(AssertUnwindSafe(|| {
+                process(cand, max, &pre, &rules, policy)
+            }))
+            .unwrap_or_else(|p| Outcome::Panicked(panic_message(&p)))
         })
         .collect();
     for (cand, out) in found.files.iter().zip(outcomes) {
@@ -131,13 +155,17 @@ pub fn scan(options: &ScanOptions) -> Result<ScanReport, Error> {
                         report.git_calls_degraded += stats.degraded;
                         report.git_calls_dynamic += stats.dynamic;
                         report.events += stats.events;
-                        for d in ex.diags {
+                        for d in ex.diags.into_iter().chain(stats.diags) {
                             report.diagnostics.push(FileDiag {
                                 path: cand.rel.clone(),
                                 code: d.code,
                                 message: d.message,
                             });
                         }
+                        report.suppressed.config += stats.removed.config;
+                        report.suppressed.inline += stats.removed.inline;
+                        report.below_confidence += stats.removed.below_confidence;
+                        report.findings.extend(stats.findings);
                     }
                 }
             }
@@ -148,7 +176,14 @@ pub fn scan(options: &ScanOptions) -> Result<ScanReport, Error> {
             }),
         }
     }
-    report.findings.sort();
+    // Candidates are path-sorted and each file's findings are sorted: the
+    // concatenation is already in report order.
+    debug_assert!(
+        report
+            .findings
+            .windows(2)
+            .all(|w| w[0].sort_key() <= w[1].sort_key())
+    );
     Ok(report)
 }
 
@@ -171,9 +206,18 @@ struct Stats {
     degraded: usize,
     dynamic: usize,
     events: usize,
+    findings: Vec<Finding>,
+    removed: findings::Removed,
+    diags: Vec<extract::Diag>,
 }
 
-fn process(cand: &discover::FileCandidate, max: u64, pre: &Prefilter) -> Outcome {
+fn process(
+    cand: &discover::FileCandidate,
+    max: u64,
+    pre: &Prefilter,
+    rules: &[&dyn Rule],
+    policy: &Policy,
+) -> Outcome {
     let f = match load(cand, max) {
         Ok(f) => f,
         Err(reason) => return Outcome::Skipped(reason),
@@ -181,7 +225,16 @@ fn process(cand: &discover::FileCandidate, max: u64, pre: &Prefilter) -> Outcome
     let extracted = pre.hit(&f.source.text).then(|| {
         let ex = extract::extract(f.kind, &f.source);
         let mut stats = Stats::default();
-        for unit in &ex.units {
+        let ctx = FileCtx {
+            rel: &f.rel,
+            kind: f.kind,
+            source: &f.source,
+        };
+        let mut sink = Sink::default();
+        for rule in rules {
+            rule.check_file(&ctx, &mut sink);
+        }
+        for (i, unit) in ex.units.iter().enumerate() {
             let uf = analyze::analyze_unit(unit);
             for facts in &uf.regions {
                 stats.git_calls += facts.git_calls.len();
@@ -189,7 +242,16 @@ fn process(cand: &discover::FileCandidate, max: u64, pre: &Prefilter) -> Outcome
                 stats.dynamic += facts.git_calls.iter().filter(|g| g.dynamic_exe).count();
             }
             stats.events += uf.events.len();
+            sink.unit = Some(i);
+            let uctx = UnitCtx { unit, facts: &uf };
+            for rule in rules {
+                rule.check_unit(&ctx, &uctx, &mut sink);
+            }
         }
+        let done = findings::finish(&f.rel, &f.source, &ex.units, sink.hits, rules, policy);
+        stats.findings = done.findings;
+        stats.removed = done.removed;
+        stats.diags = done.diags;
         (ex, stats)
     });
     Outcome::Scanned(Scanned {
@@ -284,5 +346,236 @@ mod tests {
             (1, 1),
             "fallback is degraded"
         );
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use crate::config::{Config, FailOn};
+    use crate::rules::{At, Confidence, FixTemplate, Hit, PremiseStatus, RuleMeta, Severity};
+    use crate::version::GitVersion;
+
+    /// Flags every `git init` (test only; real rules land in batch A).
+    struct InitRule;
+    static INIT: RuleMeta = RuleMeta {
+        code: "G3998",
+        slug: "test-init",
+        title: "test: git init",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Error,
+        confidence: Confidence::High,
+        fixes: &[
+            FixTemplate {
+                id: "flag",
+                text: "add `--object-format=sha1`",
+                replacement: None,
+                min_git: GitVersion::new(2, 27, 0),
+            },
+            FixTemplate {
+                id: "portable",
+                text: "use `git -c init.defaultObjectFormat=sha1 init`",
+                replacement: None,
+                min_git: GitVersion::new(1, 0, 0),
+            },
+        ],
+    };
+    impl Rule for InitRule {
+        fn meta(&self) -> &'static RuleMeta {
+            &INIT
+        }
+        fn check_unit(&self, _f: &FileCtx<'_>, u: &UnitCtx<'_>, sink: &mut Sink) {
+            for (region, facts) in u.facts.regions.iter().enumerate() {
+                for g in &facts.git_calls {
+                    if g.sub_text() == Some("init") {
+                        sink.push(Hit {
+                            code: INIT.code,
+                            at: At::Region {
+                                region,
+                                span: g.span.clone(),
+                            },
+                            message: "`git init` without an object format".into(),
+                            minus: u8::from(g.degraded),
+                            related: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    static RULE: InitRule = InitRule;
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (p, t) in files {
+            let path = dir.path().join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, t).unwrap();
+        }
+        dir
+    }
+
+    fn run(dir: &tempfile::TempDir, toml: &str, min_git: Option<GitVersion>) -> ScanReport {
+        let cfg = Config::parse(toml, "t.toml").unwrap();
+        let (mut policy, w) = Policy::from_config(&cfg, "t.toml", &[&RULE]).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        if let Some(v) = min_git {
+            policy.min_git = v;
+        }
+        let mut o = ScanOptions::new(dir.path());
+        o.policy = policy;
+        scan_with(&o, &[&RULE]).unwrap()
+    }
+
+    fn fixture() -> tempfile::TempDir {
+        tree(&[
+            (
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          git init site\n          cd site\n",
+            ),
+            ("legacy/old.sh", "git init\n"),
+            (
+                "scripts/a.sh",
+                "#!/bin/sh\ngit init repo # git3-audit: ignore[G3998] mirror stays sha1\n# git3-audit: ignore[test-init] next line\ngit init two\ngit init three\n",
+            ),
+        ])
+    }
+
+    #[test]
+    fn findings_policy_and_suppression() {
+        let dir = fixture();
+        let r = run(
+            &dir,
+            "[[ignore]]\nrules = [\"G3998\"]\npaths = [\"legacy/\"]\n",
+            None,
+        );
+        let at: Vec<_> = r
+            .findings
+            .iter()
+            .map(|f| (f.path.as_str(), f.start.line, f.start.column, f.end.column))
+            .collect();
+        assert_eq!(
+            at,
+            [
+                (".github/workflows/ci.yml", 7, 11, 24),
+                ("scripts/a.sh", 5, 1, 15)
+            ]
+        );
+        assert_eq!(
+            r.suppressed,
+            Suppressed {
+                config: 1,
+                inline: 2
+            }
+        );
+        let f = &r.findings[0];
+        assert_eq!(f.snippet.text, "          git init site");
+        assert_eq!(&f.snippet.text[f.snippet.span.clone()], "git init site");
+        assert_eq!(
+            f.fix.unwrap().id,
+            "portable",
+            "2.25 < 2.27: flag fix unusable"
+        );
+        assert_eq!(f.also[0].id, "flag");
+        assert_eq!(f.fingerprint.len(), 32);
+        assert_eq!(r.rules_run, 1);
+    }
+
+    #[test]
+    fn rule_off_severity_and_min_git() {
+        let dir = fixture();
+        let r = run(&dir, "[rules]\nG3998 = \"off\"\n", None);
+        assert!(r.findings.is_empty());
+        assert_eq!(r.rules_run, 0);
+        let r = run(
+            &dir,
+            "[rules]\ntest-init = { severity = \"note\" }\n",
+            Some(GitVersion::new(2, 30, 0)),
+        );
+        assert!(r.findings.iter().all(|f| f.severity == Severity::Note));
+        assert_eq!(r.findings[0].fix.unwrap().id, "flag");
+        assert!(!FailOn::Error.fails(r.findings[0].severity));
+    }
+
+    #[test]
+    fn confidence_drops_for_degraded_regions() {
+        // `[` makes saphyr reject the file: line fallback, degraded regions.
+        let dir = tree(&[(
+            ".github/workflows/a.yml",
+            "jobs:\n  x: [\n  ]\n  steps:\n    - run: git init\n",
+        )]);
+        let r = run(&dir, "", None);
+        assert_eq!(r.findings.len(), 0);
+        assert_eq!(
+            r.below_confidence, 1,
+            "high - degraded fact - degraded region"
+        );
+        let r = run(&dir, "min_confidence = \"low\"\n", None);
+        assert_eq!(r.findings[0].confidence, Confidence::Low);
+    }
+
+    #[test]
+    fn fingerprints_survive_line_moves() {
+        let a = tree(&[("s.sh", "git init x\ngit init x\n")]);
+        let b = tree(&[("s.sh", "echo moved\n\ngit init   x\ngit init x\n")]);
+        let fa: Vec<_> = run(&a, "", None)
+            .findings
+            .into_iter()
+            .map(|f| f.fingerprint)
+            .collect();
+        let fb: Vec<_> = run(&b, "", None)
+            .findings
+            .into_iter()
+            .map(|f| f.fingerprint)
+            .collect();
+        assert_eq!(fa.len(), 2);
+        assert_ne!(fa[0], fa[1], "occurrence index separates duplicates");
+        assert_eq!(fa, fb);
+    }
+
+    #[test]
+    fn report_snapshots() {
+        let dir = fixture();
+        let r = run(&dir, "", None);
+        insta::assert_snapshot!("human", crate::report::human::render(&r, false));
+        insta::assert_snapshot!("json", crate::report::json::render(&r));
+    }
+
+    #[test]
+    fn directive_diagnostics_only_where_findings() {
+        let dir = tree(&[
+            ("quiet.sh", "# git3-audit: ignore\necho hi git\n"),
+            ("loud.sh", "git init # git3-audit: ignore\n"),
+        ]);
+        let r = run(&dir, "", None);
+        let d: Vec<_> = r
+            .diagnostics
+            .iter()
+            .map(|d| (d.path.as_str(), d.code))
+            .collect();
+        assert_eq!(d, [("loud.sh", "blanket-ignore")]);
+        assert_eq!(r.suppressed.inline, 1);
+    }
+
+    #[test]
+    fn json_matches_published_schema() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../docs/schema/report-v1.json")).unwrap();
+        let dir = fixture();
+        std::fs::write(dir.path().join("bad.sh"), b"git init \xff\n").unwrap();
+        let r = run(&dir, "min_confidence = \"low\"\n", None);
+        assert!(!r.findings.is_empty());
+        let mut v: serde_json::Value =
+            serde_json::from_str(&crate::report::json::render(&r)).unwrap();
+        crate::report::json::validate(&schema, &schema, &v, "$").unwrap();
+        // The validator rejects what the schema forbids.
+        v["findings"][0]["extra"] = 1.into();
+        assert!(crate::report::json::validate(&schema, &schema, &v, "$").is_err());
+        v["findings"][0].as_object_mut().unwrap().remove("extra");
+        v["findings"][0]["severity"] = "fatal".into();
+        assert!(crate::report::json::validate(&schema, &schema, &v, "$").is_err());
+        v["findings"][0]["severity"] = "error".into();
+        v["findings"][0]["fingerprint"] = "XYZ".into();
+        assert!(crate::report::json::validate(&schema, &schema, &v, "$").is_err());
     }
 }

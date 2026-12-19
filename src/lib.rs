@@ -19,28 +19,92 @@ pub mod version;
 
 mod error;
 
-pub use engine::{ScanOptions, ScanReport, scan};
+pub use engine::{ScanOptions, ScanReport, scan, scan_with};
 pub use error::{Error, Exit};
 
-use cli::{Cli, Command};
+use cli::{Cli, Command, ScanArgs};
+use config::{ConfigSource, Overrides, Policy};
+use report::{Format, Sink};
 
 /// Run one CLI invocation and return the process exit status.
 pub fn run(cli: Cli) -> Result<Exit, Error> {
     match cli.command {
-        Command::Scan(args) => {
-            let options = ScanOptions::new(args.path);
-            let report = scan(&options)?;
-            report::human::print(&report);
-            Ok(if report.findings.is_empty() {
-                Exit::Clean
-            } else {
-                Exit::Findings
-            })
-        }
+        Command::Scan(args) => run_scan(args),
         Command::Rules => not_implemented("rules"),
         Command::Explain { id } => not_implemented(&format!("explain {id}")),
         Command::Baseline => not_implemented("baseline"),
         Command::Simulate { .. } => not_implemented("simulate"),
+    }
+}
+
+fn run_scan(args: ScanArgs) -> Result<Exit, Error> {
+    let source = match (args.config, args.no_config) {
+        (Some(p), _) => ConfigSource::File(p),
+        (None, true) => ConfigSource::None,
+        (None, false) => ConfigSource::Discover,
+    };
+    let over = Overrides {
+        min_git: args.min_git,
+        fail_on: args.fail_on,
+        min_confidence: args.min_confidence,
+        no_inline_ignores: args.no_inline_ignores,
+    };
+    let mut sinks = args.reports;
+    if sinks.is_empty() {
+        sinks.push(Sink {
+            format: Format::Human,
+            path: None,
+        });
+    }
+    if sinks.iter().filter(|s| s.path.is_none()).count() > 1 {
+        return Err(Error::Usage(
+            "only one --report can go to stdout; give the others `=<file>`".into(),
+        ));
+    }
+    let (policy, warnings) = Policy::resolve(&args.path, &source, &over, rules::RULES)?;
+    for w in warnings {
+        eprintln!("git3-audit: warning: {w}");
+    }
+    let fail_on = policy.fail_on;
+    let mut options = ScanOptions::new(args.path);
+    options.policy = policy;
+    let report = scan(&options)?;
+    for sink in &sinks {
+        write_sink(sink, &report)?;
+    }
+    report::human::print_diagnostics(&report);
+    Ok(
+        if report.findings.iter().any(|f| fail_on.fails(f.severity)) {
+            Exit::Findings
+        } else {
+            Exit::Clean
+        },
+    )
+}
+
+fn write_sink(sink: &Sink, report: &ScanReport) -> Result<(), Error> {
+    let io = |path: &std::path::Path| {
+        let path = path.to_owned();
+        move |source| Error::Io { path, source }
+    };
+    match (&sink.path, sink.format) {
+        (None, Format::Human) => {
+            report::human::print(report).map_err(io(std::path::Path::new("<stdout>")))
+        }
+        (None, Format::Json) => {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            out.write_all(report::json::render(report).as_bytes())
+                .and_then(|()| out.flush())
+                .map_err(io(std::path::Path::new("<stdout>")))
+        }
+        (Some(p), f) => {
+            let text = match f {
+                Format::Human => report::human::render(report, false),
+                Format::Json => report::json::render(report),
+            };
+            std::fs::write(p, text).map_err(io(p))
+        }
     }
 }
 
