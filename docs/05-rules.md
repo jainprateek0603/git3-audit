@@ -62,7 +62,8 @@ v0.1 ships 20 rules. v0.2 adds 5 (G3204–G3207 medium-confidence, G3602) plus t
   - `open(os.path.join(r, ".git", "refs", "heads", b))`
 - **Silent:**
   - ref *names* given to git: `git rev-parse --verify -q refs/heads/main`, `git for-each-ref refs/tags`;
-  - strings not used as paths (`echo refs/heads/x`);
+  - strings not used as paths (`echo refs/heads/x`, `print(".git/refs/heads/x")`);
+  - `test -d .git/refs` and `mkdir .git/refs`: the directory itself still exists;
   - `.git/FETCH_HEAD`, `.git/config`.
 - **Why:** reftable keeps refs and reflogs in `GITDIR/reftable/`. `GITDIR/refs/heads` becomes a *file*; `packed-refs` and `logs/` do not exist (probe ✅).
 - **Fix** (all versions):
@@ -97,6 +98,7 @@ v0.1 ships 20 rules. v0.2 adds 5 (G3204–G3207 medium-confidence, G3602) plus t
   - `grep -q master .git/HEAD`
   - `open('.git/HEAD').read()`
 - **Silent:** existence checks (`test -f .git/HEAD`, `[ -e .git/HEAD ]`). The stub file still exists, so repo-detection idioms keep working.
+- **Low confidence** (hidden by default): a path built in code whose use is not visible (`p = os.path.join(d, ".git", "HEAD")`).
 - **Why:** under reftable, `GITDIR/HEAD` contains `ref: refs/heads/.invalid` (probe ✅).
 - **Fix:**
   - branch: `git symbolic-ref -q --short HEAD` (all versions; exit 1 when detached) or `git branch --show-current` (≥ 2.22);
@@ -235,7 +237,7 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 
 - **Fires on:** sub `name-rev` with an argument exactly `--stdin`.
 - **Silent:** `--annotate-stdin`.
-- **Fix:** `git name-rev --annotate-stdin` (≥ 2.36 ✅). If `min_git < 2.36`, the message suggests feature detection (`git name-rev -h 2>&1 | grep -q annotate-stdin`), because no single spelling works everywhere.
+- **Fix:** `git name-rev --annotate-stdin` (≥ 2.36 ✅). If `min_git < 2.36`, the message suggests feature detection (`case $(git name-rev -h 2>&1) in *annotate-stdin*) …`, which also works under `pipefail`: `-h` exits 129), because no single spelling works everywhere.
 
 ### G3404 `removed-grafts`
 
@@ -246,6 +248,7 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 ### G3405 `removed-legacy-remote-dirs`
 
 - **Fires on:** any access to `GITDIR/remotes/**` or `GITDIR/branches/**`. These are root-level dirs; **not** `refs/remotes/`, which is G3101.
+- **Silent:** deleting them (`rm -rf .git/branches`), which stays harmless.
 - **Fix:** `git remote add <name> <url>`. To migrate existing entries (Git's hint): `git remote rename <name> <name>`.
 
 ### G3406 `removed-comment-char-auto`
@@ -312,7 +315,6 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 
 ### G3701 `init-then-fetch-hash-mismatch`
 
-- **Fires when** `Init{pins.object_format = none}` is followed, in the same unit and directory, by `fetch`, `pull` or `remote add -f` from a remote that is **not** a repo created in the same unit.
   - Example (the CI idiom for fetching one SHA): `git init src && cd src && git remote add origin "$URL" && git fetch --depth 1 origin "$SHA"`.
 - **Silent:**
   - pinned format (`--object-format`, `-c init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, earlier `config`);

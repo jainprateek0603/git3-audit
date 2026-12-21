@@ -13,6 +13,8 @@ pub enum AccessMode {
     Move,
     List,
     Exists,
+    /// A git-dir path is built, its use is not visible (`p = join(…)`).
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,8 @@ pub enum AccessVia {
     Redirect,
     Cmd,
     Test,
+    /// A file function in source code.
+    Api,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

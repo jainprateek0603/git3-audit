@@ -1,0 +1,327 @@
+//! G31xx: ref storage. Git 3.0 creates repositories with reftable, so refs,
+//! reflogs, HEAD and pseudorefs are no longer files in the git dir.
+
+use super::{
+    ALL_GIT, Confidence, Example, FactRule, FixTemplate, Out, Premise, PremiseStatus, RuleMeta,
+    Severity, UnitCtx,
+};
+use crate::analyze::{AccessMode, FileAccess};
+use crate::version::GitVersion;
+
+const fn fix(id: &'static str, text: &'static str) -> FixTemplate {
+    FixTemplate {
+        id,
+        text,
+        replacement: None,
+        min_git: ALL_GIT,
+    }
+}
+
+const PSEUDOREFS: &[&str] = &[
+    "ORIG_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "REBASE_HEAD",
+    "AUTO_MERGE",
+    "BISECT_EXPECTED_REV",
+];
+
+/// Accesses to git-dir paths, with the path inside the git dir.
+fn each(u: &UnitCtx<'_>, mut f: impl FnMut(usize, &FileAccess, &str)) {
+    for (region, facts) in u.facts.regions.iter().enumerate() {
+        for a in &facts.accesses {
+            if let Some(rel) = a.path.git_rel.as_deref() {
+                f(region, a, rel);
+            }
+        }
+    }
+}
+
+fn is_write(m: AccessMode) -> bool {
+    use AccessMode::*;
+    matches!(m, Write | Append | Delete | Move)
+}
+
+/// Files the reftable backend replaces. The empty `refs/` directory itself
+/// still exists, so `test -d .git/refs` and `mkdir .git/refs` keep working.
+fn is_ref_file(rel: &str, mode: AccessMode) -> bool {
+    if rel == "refs" {
+        return !matches!(mode, AccessMode::Exists | AccessMode::Write);
+    }
+    rel == "packed-refs" || rel == "logs" || rel.starts_with("refs/") || rel.starts_with("logs/")
+}
+
+fn is_log(rel: &str) -> bool {
+    rel == "logs" || rel.starts_with("logs/")
+}
+
+pub(super) static G3101: FactRule = FactRule {
+    meta: RuleMeta {
+        code: "G3101",
+        slug: "refs-file-read",
+        title: "reads refs or reflogs as files",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Error,
+        confidence: Confidence::High,
+        fixes: &[
+            fix(
+                "rev-parse",
+                "`git rev-parse -q --verify refs/heads/<branch>`",
+            ),
+            fix(
+                "show-ref",
+                "test existence with `git show-ref --verify --quiet refs/heads/<branch>`",
+            ),
+            fix(
+                "for-each-ref",
+                "list with `git for-each-ref --format='%(objectname) %(refname)' refs/heads/`",
+            ),
+            fix("reflog", "`git reflog show <ref>` or `git log -g <ref>`"),
+        ],
+        premise: Premise::Script,
+        examples: &[
+            Example::fires("a.sh", "cat .git/refs/heads/main\n"),
+            Example::fires("a.sh", "grep -q v1 \"$GIT_DIR/packed-refs\"\n"),
+            Example::fires(
+                "a.sh",
+                "[ -f .git/refs/heads/$b ] && find .git/refs -type f\n",
+            ),
+            Example::fires("a.sh", "tail -1 $(git rev-parse --git-dir)/logs/HEAD\n"),
+            Example::fires(
+                "a.py",
+                "open(os.path.join(r, '.git', 'refs', 'heads', b))\n",
+            ),
+            Example::silent("a.sh", "git rev-parse --verify -q refs/heads/main\n"),
+            Example::silent("a.sh", "echo .git/refs/heads/x; [ -d .git/refs ]\n"),
+            Example::silent("a.sh", "cat .git/FETCH_HEAD .git/config\n"),
+            Example::silent("a.sh", "echo $sha > .git/refs/heads/x\n"),
+            Example::silent("a.py", "print('.git/refs/heads/main')\n"),
+        ],
+    },
+    check: |u, out| {
+        each(u, |region, a, rel| {
+            if is_write(a.mode) || !is_ref_file(rel, a.mode) {
+                return;
+            }
+            let id = match a.mode {
+                _ if is_log(rel) => "reflog",
+                AccessMode::Exists => "show-ref",
+                AccessMode::List => "for-each-ref",
+                _ if rel == "packed-refs" => "for-each-ref",
+                _ => "rev-parse",
+            };
+            access(out, region, a, id, |p| {
+                format!(
+                    "`{p}` holds no refs or reflogs in Git 3.0 repositories: they are kept in reftable"
+                )
+            });
+        });
+    },
+};
+
+pub(super) static G3102: FactRule = FactRule {
+    meta: RuleMeta {
+        code: "G3102",
+        slug: "refs-file-write",
+        title: "writes refs or reflogs as files",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Error,
+        confidence: Confidence::High,
+        fixes: &[
+            fix(
+                "update-ref",
+                "`git update-ref refs/heads/<branch> <commit>` (many at once: `git update-ref --stdin`)",
+            ),
+            fix(
+                "delete",
+                "`git update-ref -d <ref>`, `git branch -D <branch>` or `git tag -d <tag>`",
+            ),
+            fix("rename", "`git branch -m <old> <new>`"),
+            fix("reflog", "`git reflog expire` or `git reflog delete`"),
+        ],
+        premise: Premise::Script,
+        examples: &[
+            Example::fires("a.sh", "echo \"$sha\" > .git/refs/heads/x\n"),
+            Example::fires("a.sh", "rm .git/refs/tags/v1\n"),
+            Example::fires("a.sh", "mv .git/refs/heads/a .git/refs/heads/b\n"),
+            Example::fires("a.sh", "sed -i '/old/d' .git/packed-refs\n"),
+            Example::fires("a.js", "fs.writeFileSync('.git/refs/heads/x', sha)\n"),
+            Example::silent("a.sh", "git update-ref refs/heads/x \"$sha\"\n"),
+            Example::silent("a.sh", "git branch -D x; rm -f .git/index.lock\n"),
+            Example::silent("a.sh", "cat .git/refs/heads/main > sha.txt\n"),
+        ],
+    },
+    check: |u, out| {
+        each(u, |region, a, rel| {
+            if !is_write(a.mode) || !is_ref_file(rel, a.mode) {
+                return;
+            }
+            let id = match a.mode {
+                _ if is_log(rel) => "reflog",
+                AccessMode::Delete => "delete",
+                AccessMode::Move => "rename",
+                _ => "update-ref",
+            };
+            access(out, region, a, id, |p| {
+                format!(
+                    "changing `{p}` fails or is ignored in Git 3.0 repositories: refs and reflogs are kept in reftable"
+                )
+            });
+        });
+    },
+};
+
+pub(super) static G3103: FactRule = FactRule {
+    meta: RuleMeta {
+        code: "G3103",
+        slug: "head-file-read",
+        title: "reads HEAD as a file",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Error,
+        confidence: Confidence::High,
+        fixes: &[
+            fix(
+                "symbolic-ref",
+                "branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`",
+            ),
+            FixTemplate {
+                id: "show-current",
+                text: "branch: `git branch --show-current`",
+                replacement: None,
+                min_git: GitVersion::new(2, 22, 0),
+            },
+        ],
+        premise: Premise::Script,
+        examples: &[
+            Example::fires("a.sh", "cat .git/HEAD\n"),
+            Example::fires("a.sh", "sed 's#ref: refs/heads/##' .git/HEAD\n"),
+            Example::fires("a.sh", "read -r h < .git/HEAD\n"),
+            Example::fires("a.py", "h = open('.git/HEAD').read()\n"),
+            Example::fires("a.go", "b, _ := os.ReadFile(\".git/HEAD\")\n"),
+            Example::silent("a.sh", "test -f .git/HEAD && [ -e .git/HEAD ]\n"),
+            Example::silent("a.sh", "git rev-parse HEAD\n"),
+            Example::silent("a.py", "p = os.path.join(d, '.git', 'HEAD')\n"),
+            Example::silent("a.sh", "cat .git/FETCH_HEAD .git/MERGE_HEAD\n"),
+        ],
+    },
+    check: |u, out| {
+        each(u, |region, a, rel| {
+            // Existence checks keep working: the stub file is still there.
+            if rel == "HEAD" && matches!(a.mode, AccessMode::Read | AccessMode::Unknown) {
+                // use not visible: could be an existence check
+                let extra = u8::from(a.mode == AccessMode::Unknown);
+                let msg = format!(
+                    "`{}` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable",
+                    a.path.raw
+                );
+                out.hit(region, &a.span, msg, u8::from(a.degraded) + extra, None);
+            }
+        });
+    },
+};
+
+pub(super) static G3104: FactRule = FactRule {
+    meta: RuleMeta {
+        code: "G3104",
+        slug: "head-file-write",
+        title: "writes HEAD as a file",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Error,
+        confidence: Confidence::High,
+        fixes: &[
+            fix(
+                "symbolic-ref",
+                "`git symbolic-ref HEAD refs/heads/<branch>`",
+            ),
+            fix(
+                "detach",
+                "detached: `git update-ref --no-deref HEAD <commit>`",
+            ),
+        ],
+        premise: Premise::Script,
+        examples: &[
+            Example::fires("a.sh", "echo \"ref: refs/heads/dev\" > .git/HEAD\n"),
+            Example::fires("a.sh", "printf 'ref: %s\\n' \"$r\" > \"$GIT_DIR/HEAD\"\n"),
+            Example::fires("a.sh", "sed -i s/master/main/ .git/HEAD\n"),
+            Example::fires("a.rb", "File.write('.git/HEAD', ref)\n"),
+            Example::silent("a.sh", "git symbolic-ref HEAD refs/heads/dev\n"),
+            Example::silent("a.sh", "cat .git/HEAD > head.txt\n"),
+            Example::silent("a.sh", "rm -f .git/HEAD.lock\n"),
+        ],
+    },
+    check: |u, out| {
+        each(u, |region, a, rel| {
+            if rel == "HEAD" && is_write(a.mode) {
+                access(out, region, a, "symbolic-ref", |p| {
+                    format!(
+                        "changing `{p}` does not move HEAD in Git 3.0 repositories, and Git reports no error: HEAD is kept in reftable"
+                    )
+                });
+            }
+        });
+    },
+};
+
+pub(super) static G3105: FactRule = FactRule {
+    meta: RuleMeta {
+        code: "G3105",
+        slug: "pseudoref-file-access",
+        title: "uses a pseudoref as a file",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Error,
+        confidence: Confidence::High,
+        fixes: &[
+            fix(
+                "verify",
+                "test with `git rev-parse -q --verify <NAME> >/dev/null`",
+            ),
+            fix("value", "`git rev-parse <NAME>`"),
+            fix("delete", "`git update-ref -d <NAME>`"),
+        ],
+        premise: Premise::Script,
+        examples: &[
+            Example::fires("a.sh", "[ -f .git/CHERRY_PICK_HEAD ] && echo picking\n"),
+            Example::fires("a.sh", "cat .git/ORIG_HEAD\n"),
+            Example::fires("a.py", "if os.path.exists('.git/REBASE_HEAD'): pass\n"),
+            Example::fires("a.sh", "test -e $(git rev-parse --git-path REVERT_HEAD)\n"),
+            Example::silent("a.sh", "cat .git/FETCH_HEAD; [ -f .git/MERGE_HEAD ]\n"),
+            Example::silent("a.sh", "cat .git/MERGE_MSG .git/BISECT_LOG\n"),
+            Example::silent(
+                "a.sh",
+                "[ -d .git/rebase-merge ] || git rev-parse ORIG_HEAD\n",
+            ),
+        ],
+    },
+    check: |u, out| {
+        each(u, |region, a, rel| {
+            if PSEUDOREFS.contains(&rel) {
+                let id = match a.mode {
+                    AccessMode::Read => "value",
+                    AccessMode::Delete => "delete",
+                    _ => "verify",
+                };
+                access(out, region, a, id, |p| {
+                    format!(
+                        "`{p}` is not a file in Git 3.0 repositories: {rel} is kept in reftable"
+                    )
+                });
+            }
+        });
+    },
+};
+
+fn access(
+    out: &mut Out<'_>,
+    region: usize,
+    a: &FileAccess,
+    fix: &'static str,
+    message: impl Fn(&str) -> String,
+) {
+    out.hit(
+        region,
+        &a.span,
+        message(&a.path.raw),
+        u8::from(a.degraded),
+        Some(fix),
+    );
+}

@@ -384,6 +384,8 @@ pub(crate) mod tests {
         severity: Severity::Error,
         confidence: Confidence::High,
         fixes: &[],
+        premise: crate::rules::Premise::NotApplicable("test rule"),
+        examples: &[],
     };
     static DUMMY: Dummy = Dummy(&META);
 

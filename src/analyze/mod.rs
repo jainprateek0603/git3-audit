@@ -3,7 +3,8 @@
 //!
 //! Shell goes through tree-sitter-bash with a quote-aware lexical fallback
 //! for statements the grammar cannot read. PowerShell and cmd use the
-//! lexer only (marked degraded) until the pwsh lexer lands (M3).
+//! lexer only (marked degraded) until the pwsh lexer lands (M3). Source code
+//! goes through a string and bracket tokenizer (`code`).
 //! All spans are byte ranges in the region's text; `Region::map` turns them
 //! into file offsets.
 
@@ -12,6 +13,8 @@ use std::ops::Range;
 use crate::extract::{Lang, Region, Unit};
 
 mod access;
+mod code;
+mod code_lex;
 mod events;
 mod git;
 mod lex;
@@ -20,7 +23,7 @@ mod sh;
 
 pub use access::{AccessMode, AccessVia, FileAccess};
 pub use events::{Cwd, Event, EventAt, Pins, unit_events};
-pub use git::{ConfigPair, GitCall, GitGlobals, Via};
+pub use git::{ConfigPair, GitCall, GitGlobals, Via, norm_key};
 pub use paths::PathExpr;
 
 /// Byte range in a region's text.
@@ -108,7 +111,8 @@ pub fn analyze_region(region: &Region) -> Facts {
             };
             (cmds, redirects, Vec::new(), quality)
         }
-        Lang::GitConfig | Lang::Code(_) | Lang::Other => return Facts::default(),
+        Lang::Code(l) => return code::facts(l, &region.text),
+        Lang::GitConfig | Lang::Other => return Facts::default(),
     };
     let degraded_region = region.degraded || region.approx;
     let mut facts = Facts {

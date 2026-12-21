@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::config::Policy;
 use crate::extract::{SpanMap, Unit};
-use crate::rules::{At, Finding, Hit, Related, Rule, Snippet};
+use crate::rules::{At, Finding, FixTemplate, Hit, Related, Rule, Snippet};
 use crate::source::Source;
 use crate::suppress::{self, Directives};
 
@@ -46,7 +46,12 @@ pub(crate) fn finish(
         let meta = rule.meta();
         let (range, approx, degraded) = place(&hit.at, unit.map(|u| &units[u]), src);
         let minus = hit.minus + u8::from(approx) + u8::from(degraded) + u8::from(src.lossy);
-        let usable = meta.fixes.iter().position(|f| f.min_git <= policy.min_git);
+        let works = |f: &FixTemplate| f.min_git <= policy.min_git;
+        let usable = meta
+            .fixes
+            .iter()
+            .position(|f| hit.fix == Some(f.id) && works(f))
+            .or_else(|| meta.fixes.iter().position(works));
         let fix = usable.map(|i| meta.fixes[i]);
         let also = meta
             .fixes

@@ -68,6 +68,33 @@ fn scan_reports_coverage() {
 }
 
 #[test]
+fn findings_exit_1_and_respect_fail_on() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.sh"),
+        "cat .git/HEAD\ngit config core.preferSymlinkRefs true\n",
+    )
+    .unwrap();
+    cargo_bin_cmd!("git3-audit")
+        .arg("scan")
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        .stdout(
+            predicate::str::contains("error[G3103]")
+                .and(predicate::str::contains("git symbolic-ref -q --short HEAD"))
+                .and(predicate::str::contains("warning[G3407]"))
+                .and(predicate::str::contains("2 findings")),
+        );
+    cargo_bin_cmd!("git3-audit")
+        .arg("scan")
+        .arg(dir.path())
+        .args(["--fail-on", "never"])
+        .assert()
+        .code(0);
+}
+
+#[test]
 fn bad_config_is_usage_error() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(".git3-audit.toml"), "fail-on = \"error\"\n").unwrap();

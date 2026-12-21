@@ -218,11 +218,32 @@ fn process(
     rules: &[&dyn Rule],
     policy: &Policy,
 ) -> Outcome {
-    let f = match load(cand, max) {
-        Ok(f) => f,
-        Err(reason) => return Outcome::Skipped(reason),
+    match load(cand, max) {
+        Ok(f) => Outcome::Scanned(check(&f, pre, rules, policy)),
+        Err(reason) => Outcome::Skipped(reason),
+    }
+}
+
+/// Findings of every rule in one in-memory file, default policy.
+#[cfg(test)]
+pub(crate) fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
+    let source = Source::from_bytes(text.as_bytes().to_vec()).unwrap();
+    let f = LoadedFile {
+        rel: rel.into(),
+        kind: classify::classify(rel, text.as_bytes()).unwrap(),
+        source,
     };
-    let extracted = pre.hit(&f.source.text).then(|| {
+    let done = check(&f, &Prefilter::default(), rules::RULES, &Policy::default());
+    done.extracted
+        .map(|(_, stats)| stats.findings)
+        .unwrap_or_default()
+}
+
+/// Prefilter, extract, analyse and run the rules on one loaded file.
+fn check(f: &LoadedFile, pre: &Prefilter, rules: &[&dyn Rule], policy: &Policy) -> Scanned {
+    // A gitconfig alias (`wc = whatchanged`) has no anchor in its text.
+    let read = f.kind == FileKind::GitConfig || pre.hit(&f.source.text);
+    let extracted = read.then(|| {
         let ex = extract::extract(f.kind, &f.source);
         let mut stats = Stats::default();
         let ctx = FileCtx {
@@ -254,11 +275,11 @@ fn process(
         stats.diags = done.diags;
         (ex, stats)
     });
-    Outcome::Scanned(Scanned {
+    Scanned {
         kind: f.kind,
         lossy: f.source.lossy,
         extracted,
-    })
+    }
 }
 
 fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
@@ -353,10 +374,12 @@ mod tests {
 mod policy_tests {
     use super::*;
     use crate::config::{Config, FailOn};
-    use crate::rules::{At, Confidence, FixTemplate, Hit, PremiseStatus, RuleMeta, Severity};
+    use crate::rules::{
+        At, Confidence, FixTemplate, Hit, Premise, PremiseStatus, RuleMeta, Severity,
+    };
     use crate::version::GitVersion;
 
-    /// Flags every `git init` (test only; real rules land in batch A).
+    /// Flags every `git init` (test only).
     struct InitRule;
     static INIT: RuleMeta = RuleMeta {
         code: "G3998",
@@ -379,6 +402,8 @@ mod policy_tests {
                 min_git: GitVersion::new(1, 0, 0),
             },
         ],
+        premise: Premise::NotApplicable("test rule"),
+        examples: &[],
     };
     impl Rule for InitRule {
         fn meta(&self) -> &'static RuleMeta {
@@ -396,6 +421,7 @@ mod policy_tests {
                             },
                             message: "`git init` without an object format".into(),
                             minus: u8::from(g.degraded),
+                            fix: None,
                             related: Vec::new(),
                         });
                     }

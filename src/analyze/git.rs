@@ -12,6 +12,10 @@ pub enum Via {
     Shell,
     /// `git-<sub>` (dashed form).
     Dashed,
+    /// `["git", "<sub>"]` in source code.
+    ListForm,
+    /// A command string run by source code (`os.system("git …")`).
+    StringCmd,
 }
 
 /// `-c key=value`. Key normalised: section and name lower-case, subsection kept.
