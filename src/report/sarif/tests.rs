@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::Config;
+use crate::engine::scan_text;
 use crate::rules::RULES;
 use crate::{ScanOptions, scan};
 
@@ -227,14 +228,26 @@ fn rules_follow_the_policy() {
     assert_eq!(v["runs"][0]["automationDetails"]["id"], "git3/");
 }
 
+/// All examples go into one report: a tree on disk and a rule list per
+/// example would take most of the test time and check the same thing again.
 #[test]
 fn every_rule_example_is_valid() {
+    let mut report = ScanReport::default();
     for r in RULES {
         for e in r.meta().examples.iter().filter(|e| e.fires) {
-            let v = sarif(&[(e.path, e.text)], "", &Options::default(), GITHUB);
-            assert!(!by_rule(&v, r.meta().code).is_empty(), "{}", e.text);
+            let found = scan_text(e.path, e.text);
+            assert!(found.iter().any(|f| f.code == r.meta().code), "{}", e.text);
+            report.findings.extend(found);
         }
     }
+    let out = render(&report, &Policy::default(), RULES, &Options::default());
+    let v = serde_json::from_str(&out.text).unwrap();
+    check(&v).unwrap();
+    for r in RULES {
+        assert!(!by_rule(&v, r.meta().code).is_empty());
+    }
+    let results = v["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), report.findings.len());
 }
 
 /// Errors, then warnings by confidence: the least important go first.
@@ -305,12 +318,18 @@ fn size_limit_drops_until_it_fits() {
     assert_eq!(v["runs"][0]["properties"]["droppedResults"], 400);
 }
 
-/// The real limits, with more results than GitHub accepts.
+/// The real limits, with more results than GitHub accepts. Short messages:
+/// the file is over 9 MB anyway, and its size is the time this test takes.
 #[test]
 fn github_limits() {
     let text = "cat .git/HEAD\n".repeat(100);
     let (mut report, policy) = scanned(&[("a.sh", &text)], "");
-    let some = std::mem::take(&mut report.findings);
+    let mut some = std::mem::take(&mut report.findings);
+    for f in &mut some {
+        f.message = "short".into();
+        f.fix = None;
+        f.also.clear();
+    }
     for i in 0..251 {
         for f in &some {
             let mut f = f.clone();
@@ -324,6 +343,7 @@ fn github_limits() {
     let run = &v["runs"][0];
     assert_eq!(run["results"].as_array().unwrap().len(), 25_000);
     assert_eq!(run["properties"]["droppedResults"], 100);
+    assert!(out.text.len() > GITHUB.gzip_bytes, "the size check ran");
     assert!(gzip_len(out.text.as_bytes()) <= 10_000_000);
     assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
     assert!(out.warnings[1].contains("shows only the 5000 most severe"));
@@ -357,11 +377,29 @@ fn sarif_snapshot() {
 /// JSON Schema draft 4, the part the official SARIF schema uses. An unknown
 /// keyword or format panics, so nothing is skipped in silence.
 mod schema {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
     use super::{LazyLock, Value};
 
     static URI: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"^([A-Za-z0-9._~!$&'()*+,;=:@/?#\[\]-]|%[0-9A-Fa-f]{2})*$").unwrap()
     });
+
+    /// Patterns by text. Compiling one costs far more than matching it, and
+    /// the same few are checked for every result.
+    static PATTERNS: LazyLock<Mutex<HashMap<String, Arc<regex::Regex>>>> =
+        LazyLock::new(Mutex::default);
+
+    fn pattern(p: &str) -> Arc<regex::Regex> {
+        let mut all = PATTERNS.lock().unwrap();
+        if let Some(r) = all.get(p) {
+            return r.clone();
+        }
+        let r = Arc::new(regex::Regex::new(p).unwrap());
+        all.insert(p.to_string(), r.clone());
+        r
+    }
 
     const NOTES: &[&str] = &[
         "description",
@@ -424,7 +462,7 @@ mod schema {
             }
             "pattern" => {
                 if let Some(t) = v.as_str()
-                    && !regex::Regex::new(s.as_str().unwrap()).unwrap().is_match(t)
+                    && !pattern(s.as_str().unwrap()).is_match(t)
                 {
                     return fail(format!("{t:?} does not match {s}"));
                 }

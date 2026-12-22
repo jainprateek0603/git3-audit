@@ -117,6 +117,14 @@ fn language(e: &Example) -> &'static str {
     }
 }
 
+/// The rule's page on GitHub.
+pub fn url(code: &str) -> String {
+    format!(
+        "{}/blob/main/{DOCS_DIR}/{code}.md",
+        env!("CARGO_PKG_REPOSITORY")
+    )
+}
+
 /// Every generated file of [`DOCS_DIR`]: name and content, sorted by name.
 pub fn pages(rules: &[&dyn Rule]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = rules

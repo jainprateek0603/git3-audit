@@ -36,6 +36,13 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// A report could not be written.
+    #[error("cannot write {path}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     /// A bug in git3-audit.
     #[error("internal error: {0}")]
     Internal(String),
@@ -45,7 +52,7 @@ impl Error {
     /// Exit status for this error.
     pub fn exit(&self) -> Exit {
         match self {
-            Error::Usage(_) | Error::Io { .. } => Exit::Usage,
+            Error::Usage(_) | Error::Io { .. } | Error::Write { .. } => Exit::Usage,
             Error::Internal(_) => Exit::Internal,
         }
     }

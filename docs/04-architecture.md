@@ -383,7 +383,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 | `human` | annotate-snippets (rustc style), colour via anstream (`NO_COLOR`, `CLICOLOR_FORCE`, TTY). Grouped by file. Each finding shows: what/why, the chosen fix, `explain G3xyy`, and how to ignore. Footer: counts, coverage (files per kind, skipped by reason, degraded parses), suppressed counts, and "0 findings ≠ ready → `git3-audit simulate -- <tests>`" (V20) |
 | `json` | `schema_version: 1`. Contains `tool{name,version,rules_snapshot}`, `summary`, `findings[]{code,slug,severity,confidence,status,path,start{line,column},end,message,snippet,fix{id,text,replacement,min_git},also[],related[],fingerprint}`, `diagnostics[]`. A JSON Schema is published and tested. Frozen at v1.0 |
 | `sarif` | SARIF 2.1.0; mapping below; validated against the vendored official schema ([tests/sarif](../tests/sarif/README.md)) in tests |
-| `github` | `::error\|warning\|notice file=,line=,endLine=,col=,endColumn=,title=::msg` with toolkit escaping. Top 10 per level, severity-sorted, plus a "N more in summary" notice. Full markdown table goes to `$GITHUB_STEP_SUMMARY` (escaped, T7). Untrusted snippets are wrapped in `::stop-commands::<random>` (T6) |
+| `github` | `::error\|warning\|notice file=,line=,endLine=,col=,endColumn=,title=::msg` with toolkit escaping. Top 10 per level, severity-sorted, plus a notice with the number not shown. The text report comes first, wrapped in `::stop-commands::<random>` (T6). A markdown table goes to `$GITHUB_STEP_SUMMARY` (escaped, T7). Notes below |
 | `gitlab` | Code Quality JSON (`description, check_name, fingerprint, severity, location.path, location.lines.begin`). error→`major`, warning→`minor`, note→`info` |
 
 **SARIF mapping:**
@@ -405,6 +405,14 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 - GitHub matches alerts by `primaryLocationLineHash` only. The `upload-sarif` action adds it; the REST API does not. Our own key stays for other tools and baselines.
 - The repository root is the nearest folder with a `.git` entry (looked up, never read); without one, the scan root. A finding's fingerprint still uses the path from the scan root.
 - Repository text in a message cannot form a link: `[` and `]` are escaped where `](` occurs. Braces are not doubled as the standard asks for, because no result uses `arguments` and GitHub does not document undoing it.
+
+**GitHub notes (2026-12-23):**
+
+- Limits: the runner keeps 10 annotations per level and step and 4,096 characters per message (not documented; read in its [source](https://github.com/actions/runner/blob/main/src/Runner.Worker/ExecutionContext.cs)). When findings are left out, the line that says so uses one of the 10 notices. A finding on several lines has no columns, because the runner removes them.
+- Step summary: GitHub drops the [whole summary of a step above 1 MiB](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands). We append and stop at 1,000,000 bytes, counting what the file already holds; the most severe findings come first and a line says how many are missing. No room at all is a warning on stderr. Without `GITHUB_STEP_SUMMARY` (outside Actions) the output is the same and a note on stderr says that no summary was written.
+- Commands: the runner reads stdout and stderr, takes `::name::` at the start of a line (after white space) and the old form `##[name]` anywhere in it. So stderr text escapes both, `--report human` is wrapped in `stop-commands` when `GITHUB_ACTIONS=true`, and JSON and SARIF write `##[` as `#\u0023[` (same value). The token comes from the operating system's random source, so this report is the one that is not byte-identical between runs.
+- Markdown: repository text stands only in code spans, where links, HTML, mentions and emoji do nothing. A backtick or `|` in it is shown as `\u{60}` or `\u{7c}`. Tests parse the summary of hostile names and contents; a sample was also rendered with GitHub's own Markdown API.
+- Control, invisible and text-direction characters are shown as `\u{…}` (T8). Only the `file` property keeps the exact name, percent-encoded.
 
 **Exit codes (`scan`):** 0 = nothing at or above `--fail-on` (default `error`); 1 = findings at or above the threshold; 2 = usage, config or strict-mode I/O error; 3 = internal error.
 

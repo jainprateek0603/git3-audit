@@ -1,0 +1,23 @@
+---
+source: src/report/github/tests.rs
+expression: "format!(\"{commands}=== summary\\n{}\", s.text)"
+---
+::error file=sub/a.sh,line=1,endLine=1,col=5,endColumn=14,title=G3103%3A reads HEAD as a file::`.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable.%0AFix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`.%0ADetails: https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3103.md
+::error file=sub/ci/50%25%2Ca%3Ab.sh,line=4,endLine=4,col=1,endColumn=17,title=G3701%3A fetch into a fresh `git init` without a pinned object format::fetches into a repository made by `git init`, which Git 3.0 creates as SHA-256: a SHA-1 remote (most hosted repositories) fails with `mismatched algorithms`.%0AFix (any Git): clone instead, which adopts the remote's format: `git clone [--depth 1] [--branch X] URL dir`.%0ADetails: https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3701.md%0ARelated: the repository is created here without a pinned object format (sub/ci/50%25,a:b.sh:1).
+::warning file=sub/a.sh,line=1,endLine=1,col=5,endColumn=14,title=G3103%3A reads HEAD as a file::`.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable.%0AFix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`.%0ADetails: https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3103.md
+::notice file=sub/a.sh,line=1,endLine=1,col=5,endColumn=14,title=G3103%3A reads HEAD as a file::`.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable.%0AFix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`.%0ADetails: https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3103.md
+=== summary
+
+## git3-audit: Git 3.0 readiness
+
+| Level | Rule | Where | What breaks, and the fix |
+|---|---|---|---|
+| error | [G3103](https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3103.md) | `sub/a.sh:1:5` | `.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable.<br>Fix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`. |
+| error | [G3701](https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3701.md) | `sub/ci/50%,a:b.sh:4:1` | fetches into a repository made by `git init`, which Git 3.0 creates as SHA-256: a SHA-1 remote (most hosted repositories) fails with `mismatched algorithms`.<br>Fix (any Git): clone instead, which adopts the remote's format: `git clone [--depth 1] [--branch X] URL dir`. |
+| warning | [G3103](https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3103.md) | `sub/a.sh:1:5` | `.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable.<br>Fix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`. |
+| note | [G3103](https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3103.md) | `sub/a.sh:1:5` | `.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable.<br>Fix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`. |
+
+```text
+4 findings (2 errors, 1 warning, 1 note)
+scanned 0 files
+```

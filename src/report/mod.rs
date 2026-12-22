@@ -1,12 +1,17 @@
-//! Report sinks: human, json, sarif (now); github, gitlab and step summary later.
+//! Report sinks: human, json, sarif, github with step summary; gitlab later.
 //! Findings go to the sink; diagnostics go to stderr.
 
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use crate::rules::{Finding, Severity};
+
+pub mod github;
 pub mod human;
 pub mod json;
+pub mod markdown;
 pub mod sarif;
+pub mod text;
 
 /// Output format of one sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +19,7 @@ pub enum Format {
     Human,
     Json,
     Sarif,
+    Github,
 }
 
 /// `--report <fmt>[=<path>]`: format and destination (stdout when `None`).
@@ -35,16 +41,44 @@ impl FromStr for Sink {
             "human" => Format::Human,
             "json" => Format::Json,
             "sarif" => Format::Sarif,
-            "github" | "gitlab" => {
+            "github" => Format::Github,
+            "gitlab" => {
                 return Err(format!("report format {fmt:?} is not implemented yet"));
             }
             _ => {
                 return Err(format!(
-                    "unknown report format {fmt:?} (human, json, sarif)"
+                    "unknown report format {fmt:?} (human, json, sarif, github)"
                 ));
             }
         };
         Ok(Sink { format, path })
+    }
+}
+
+/// `2 errors, 1 note`: findings per severity, without zeros.
+fn by_severity<'a>(findings: impl Iterator<Item = &'a Finding> + Clone) -> String {
+    join(
+        [Severity::Error, Severity::Warning, Severity::Note]
+            .into_iter()
+            .filter_map(|s| {
+                let n = findings.clone().filter(|f| f.severity == s).count();
+                let plural = if n == 1 { "" } else { "s" };
+                (n > 0).then(|| format!("{n} {s}{plural}"))
+            }),
+    )
+}
+
+fn join(it: impl Iterator<Item = String>) -> String {
+    it.collect::<Vec<_>>().join(", ")
+}
+
+/// `s` with a full stop, unless it ends a sentence already.
+fn sentence(s: &str) -> String {
+    let s = s.trim_end();
+    if s.ends_with(['.', '!', '?']) {
+        s.to_string()
+    } else {
+        format!("{s}.")
     }
 }
 
@@ -65,7 +99,7 @@ mod tests {
         assert!("json=".parse::<Sink>().is_err());
         assert!("xml".parse::<Sink>().is_err());
         assert!(
-            "github"
+            "gitlab"
                 .parse::<Sink>()
                 .unwrap_err()
                 .contains("not implemented")

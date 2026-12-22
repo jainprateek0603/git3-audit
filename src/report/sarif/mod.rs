@@ -14,6 +14,7 @@ use std::io;
 
 use serde::Serialize;
 
+use super::sentence;
 use crate::ScanReport;
 use crate::config::Policy;
 use crate::engine::{FileDiag, SuppressedBy, SuppressedFinding};
@@ -493,12 +494,7 @@ fn rule<'a>(m: &'a RuleMeta, policy: &Policy) -> SRule<'a> {
         full_description: Text {
             text: truncate(&format!("{} {}", m.change.text, m.explain), DESCRIPTION_MAX),
         },
-        help_uri: format!(
-            "{}/blob/main/{}/{}.md",
-            env!("CARGO_PKG_REPOSITORY"),
-            doc::DOCS_DIR,
-            m.code
-        ),
+        help_uri: doc::url(m.code),
         help: Help {
             text: help_text(m),
             markdown: doc::page(m),
@@ -613,15 +609,6 @@ fn message(f: &Finding) -> String {
         let _ = write!(out, " Related: [{text}]({}).", i + 1);
     }
     out
-}
-
-fn sentence(s: &str) -> String {
-    let s = s.trim_end();
-    if s.ends_with(['.', '!', '?']) {
-        s.to_string()
-    } else {
-        format!("{s}.")
-    }
 }
 
 /// Text from the scanned repository must not become a link: `[a](b)` is one

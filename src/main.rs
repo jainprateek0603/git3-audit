@@ -9,7 +9,9 @@ fn main() -> ExitCode {
     match real_main() {
         Ok(exit) => exit.into(),
         Err(err) => {
-            eprintln!("git3-audit: error: {err:#}");
+            // The text can quote the scanned repository, e.g. its config.
+            let text = git3_audit::report::text::log(&format!("{err:#}"));
+            eprintln!("git3-audit: error: {text}");
             let exit = err
                 .downcast_ref::<Error>()
                 .map_or(Exit::Internal, Error::exit);

@@ -48,6 +48,7 @@ The scan is offline and never runs git or any code from the repository. It exits
 git3-audit scan --min-git 2.40 .   # oldest Git the suggested fixes must work on (default 2.25)
 git3-audit scan --report json .    # JSON instead of text
 git3-audit scan --report human --report sarif=git3.sarif .   # text, plus SARIF 2.1.0 for GitHub code scanning
+git3-audit scan --report github .  # in GitHub Actions: annotations and a step summary
 git3-audit rules                   # list all rules
 git3-audit explain G3701           # why it breaks, fixes, examples, how to ignore it
 ```
@@ -57,6 +58,8 @@ The report ends with what was and was not read. No findings does not prove that 
 SARIF paths start at the repository root, also when you scan a folder of it. GitHub code scanning takes at most 25,000 results and 10 MB (gzip) per upload; above that, the least severe results are dropped, and stderr and the file say how many. Ignored findings are left out because GitHub would open alerts for them; `--sarif-suppressed` adds them for other viewers. `--sarif-category` keeps several uploads for one commit apart.
 
 Upload the file with the `github/codeql-action/upload-sarif` action. It adds the fingerprint GitHub uses to recognise an alert again; an upload through the REST API does not, so alerts can appear twice there.
+
+`--report github` prints the text report, then annotations for the 10 most severe findings of each level (GitHub keeps no more per step), and adds a table of the findings to the step summary. It needs no permissions. Text from the scanned files cannot run workflow commands or add markup. Outside GitHub Actions it prints the same and writes no summary.
 
 All rules: [docs/rules](docs/rules/README.md).
 

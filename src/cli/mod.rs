@@ -44,8 +44,9 @@ pub struct ScanArgs {
     /// Root of the tree to scan.
     #[arg(default_value = ".")]
     pub path: PathBuf,
-    /// Report sink, repeatable: human, json or sarif, optionally `=<file>`
-    /// (default: human to stdout).
+    /// Report sink, repeatable: human, json, sarif or github, optionally
+    /// `=<file>` (default: human to stdout). `github` prints annotations for
+    /// GitHub Actions and adds a table to `$GITHUB_STEP_SUMMARY`.
     #[arg(long = "report", value_name = "FMT[=PATH]")]
     pub reports: Vec<Sink>,
     /// Category of the SARIF report: keeps several uploads for one commit apart.

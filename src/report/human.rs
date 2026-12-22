@@ -7,22 +7,35 @@ use std::io::Write as _;
 
 use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
 
+use super::{by_severity, github, join, text};
 use crate::ScanReport;
 use crate::rules::{Finding, Severity};
 
 /// Print to stdout; colour follows `NO_COLOR`, `CLICOLOR_FORCE` and TTY
-/// detection (anstream).
-pub fn print(report: &ScanReport) -> std::io::Result<()> {
+/// detection (anstream). `token`: keep GitHub's runner from reading commands
+/// in the quoted lines (see [`github::stopped`]).
+pub fn print(report: &ScanReport, token: Option<&str>) -> std::io::Result<()> {
+    let mut body = render(report, true);
+    if let Some(token) = token {
+        body = github::stopped(&body, token);
+    }
     let mut out = anstream::stdout();
-    out.write_all(render(report, true).as_bytes())?;
+    out.write_all(body.as_bytes())?;
     out.flush()
 }
 
 /// Diagnostics to stderr, one line each.
 pub fn print_diagnostics(report: &ScanReport) {
-    for d in &report.diagnostics {
-        eprintln!("note[{}]: {}: {}", d.code, d.path, d.message);
+    for line in diagnostics(report) {
+        eprintln!("{line}");
     }
+}
+
+pub(super) fn diagnostics(report: &ScanReport) -> impl Iterator<Item = String> {
+    report.diagnostics.iter().map(|d| {
+        let (path, message) = (text::one_line(&d.path), text::one_line(&d.message));
+        text::log(&format!("note[{}]: {path}: {message}", d.code))
+    })
 }
 
 /// The whole report. `styled`: ANSI colour codes (anstream strips them when
@@ -53,7 +66,7 @@ fn level(sev: Severity) -> Level<'static> {
 fn finding(f: &Finding) -> Vec<Group<'_>> {
     let snippet = Snippet::source(f.snippet.text.as_str())
         .line_start(f.snippet.line as usize)
-        .path(f.path.as_str())
+        .path(text::one_line(&f.path))
         .fold(true)
         .annotation(
             AnnotationKind::Primary
@@ -83,7 +96,10 @@ fn finding(f: &Finding) -> Vec<Group<'_>> {
     for r in &f.related {
         group = group.element(Level::NOTE.message(format!(
             "{}: {}:{}:{}",
-            r.message, r.path, r.start.line, r.start.column
+            r.message,
+            text::one_line(&r.path),
+            r.start.line,
+            r.start.column
         )));
     }
     group = group.element(Level::NOTE.message(format!(
@@ -102,14 +118,7 @@ pub fn footer(report: &ScanReport) -> String {
     let noun = if n == 1 { "finding" } else { "findings" };
     let mut out = format!("{n} {noun}");
     if n > 0 {
-        let by = [Severity::Error, Severity::Warning, Severity::Note]
-            .iter()
-            .filter_map(|s| {
-                let c = report.findings.iter().filter(|f| f.severity == *s).count();
-                let plural = if c == 1 { "" } else { "s" };
-                (c > 0).then(|| format!("{c} {s}{plural}"))
-            });
-        let _ = write!(out, " ({})", join(by));
+        let _ = write!(out, " ({})", by_severity(report.findings.iter()));
     }
     out.push('\n');
     let s = report.suppressed;
@@ -188,8 +197,4 @@ pub fn footer(report: &ScanReport) -> String {
         );
     }
     out
-}
-
-fn join(it: impl Iterator<Item = String>) -> String {
-    it.collect::<Vec<_>>().join(", ")
 }

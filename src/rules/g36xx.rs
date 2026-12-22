@@ -189,6 +189,12 @@ fn check(file: &FileCtx<'_>, u: &UnitCtx<'_>, out: &mut Out<'_>) {
         if u.sourced.get().bare_allowed {
             return;
         }
+        // `git init --bare` where the script started: there is no path to name.
+        let place = if dir.is_empty() {
+            "the bare repository in the current directory".to_string()
+        } else {
+            format!("the bare repository `{dir}`")
+        };
         let minus = minus + u8::from(g.dynamic_exe) + u8::from(g.globals.unknown);
         out.sink.push(Hit {
             code: out.code,
@@ -197,7 +203,7 @@ fn check(file: &FileCtx<'_>, u: &UnitCtx<'_>, out: &mut Out<'_>) {
                 span: g.span.clone(),
             },
             message: format!(
-                "runs inside the bare repository `{dir}` without naming it; Git 3.0 \
+                "runs inside {place} without naming it; Git 3.0 \
                  (`safe.bareRepository=explicit`) refuses to discover bare repositories"
             ),
             minus,
@@ -284,6 +290,13 @@ mod tests {
         assert_eq!(f[0].confidence, Confidence::High);
         assert_eq!(f[0].start.line, 3);
         assert_eq!(f[0].related[0].start.line, 1);
+        assert!(f[0].message.contains("the bare repository `b.git` without"));
+        let f = crate::engine::scan_text("a.sh", "git init --bare\ngit gc\n");
+        let f: Vec<_> = f.iter().filter(|f| f.code == "G3601").collect();
+        assert!(
+            f[0].message
+                .starts_with("runs inside the bare repository in the current directory without")
+        );
         let f = crate::engine::scan_text("a.sh", "git -C x.git gc\n");
         let f: Vec<_> = f.iter().filter(|f| f.code == "G3601").collect();
         assert_eq!(f[0].confidence, Confidence::Medium);
