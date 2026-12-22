@@ -306,11 +306,23 @@ pub(super) fn git_call(cmd: &CommandCall, index: usize) -> Option<GitCall> {
     let mut j = i + 1;
     if dashed.is_none() {
         while let Some(w) = argv.get(j) {
-            let Some(a) = w.text.as_deref() else { break };
+            // `--git-dir="$d/.git"`: a known option with a dynamic value
+            let shown;
+            let a = match w.text.as_deref() {
+                Some(a) => a,
+                None => {
+                    shown = w.raw.replace(['"', '\''], "");
+                    let known = ["--git-dir=", "--work-tree=", "--namespace="];
+                    if !known.iter().any(|k| shown.starts_with(k)) {
+                        break;
+                    }
+                    shown.as_str()
+                }
+            };
             let next = argv.get(j + 1);
             let value_of = |prefix: &str| -> Option<Word> {
                 a.strip_prefix(prefix).map(|v| Word {
-                    text: Some(v.to_string()),
+                    text: w.text.is_some().then(|| v.to_string()),
                     raw: v.to_string(),
                     span: (w.span.start + prefix.len()).min(w.span.end)..w.span.end,
                 })
@@ -470,6 +482,7 @@ mod tests {
         assert!(call("echo git init").is_none());
         let g = call("env -i GIT_DEFAULT_HASH=sha1 git init").unwrap();
         assert_eq!(g.env_value("GIT_DEFAULT_HASH"), Some(Some("sha1")));
+        // git3-audit: ignore[G3401] test input
         let d = call("git-whatchanged --stat").unwrap();
         assert_eq!((d.via, d.sub_text()), (Via::Dashed, Some("whatchanged")));
         assert_eq!(d.args.len(), 1);

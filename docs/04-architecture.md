@@ -215,6 +215,10 @@ Spike 2 (2026-12-10) confirmed span fidelity with conditions: `Marker` indexes a
 
 A statement under an `ERROR`/`MISSING` node is re-read by `lex_fallback` (quote-aware split on whitespace and `; & |`), and its facts are marked `Degraded` (confidence −1, V10/R3).
 
+zsh-only expansions (`${${x}:h}`, `${(f)x}`) are never valid bash, and one of them can turn the next hundred lines into a string. When a parse has errors, they are masked at the same length and the text is parsed again.
+
+**Sourced files.** A shell script inherits settings from the files it sources (`. ./lib.sh`, `"$(dirname "$0")/x.sh"`): pinned branch, object format, `safe.bareRepository`, and whether a helper makes a bare repository. They are read only when a rule asks, from the scanned tree only, without symlinks, at most 16 files and 4 levels deep. The path is tried from the script's directory and from each parent up to the root.
+
 **Facts:**
 
 ```rust

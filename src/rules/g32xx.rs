@@ -16,7 +16,7 @@ use super::{
     ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Premise, PremiseStatus, Rule,
     RuleMeta, Severity, Sink, UnitCtx, change,
 };
-use crate::analyze::{CommandCall, code_literals, program};
+use crate::analyze::{CommandCall, Facts, analyze_region, code_literals, program};
 use crate::classify::{CodeLang, FileKind};
 use crate::extract::{Lang, extract};
 
@@ -99,6 +99,12 @@ impl Rule for LiteralRule {
         if !self.wanted(text) {
             return;
         }
+        // Shell text that only prints a well-known ID (G3203).
+        let data = if self.patterns_only || matches!(file.kind, FileKind::Code(_)) {
+            Vec::new()
+        } else {
+            printed(file)
+        };
         match file.kind {
             FileKind::Code(lang) => {
                 for l in code_literals(lang, text) {
@@ -125,9 +131,17 @@ impl Rule for LiteralRule {
                 for line in uncommented(text, kind == FileKind::GitConfig) {
                     for r in outside(line, &shell) {
                         let base = r.start;
+                        let from = sink.hits.len();
                         self.run(file, &text[r], sink, |m| {
                             At::File(base + m.start..base + m.end)
                         });
+                        for (_, hit) in &mut sink.hits[from..] {
+                            if let At::File(s) = &hit.at
+                                && data.iter().any(|d| d.start <= s.start && s.end <= d.end)
+                            {
+                                hit.severity = Some(Severity::Warning);
+                            }
+                        }
                     }
                 }
             }
@@ -164,6 +178,121 @@ impl Rule for LiteralRule {
             }
         }
     }
+}
+
+/// Commands that compare or look up the value they are given.
+const EVALUATORS: &[&str] = &[
+    "test", "[", "expr", "sh", "bash", "dash", "zsh", "ksh", "eval", "ssh", "xargs", "find", "tr",
+    "case", "trap",
+];
+
+fn uses_values(program: &str) -> bool {
+    program == "git" || EVALUATORS.contains(&program) || PATTERN_PROGRAMS.contains(&program)
+}
+
+/// Programs run as `git <name>` that are not part of Git.
+const EXTERNAL_SUBS: &[&str] = &["lfs", "annex", "crypt", "secret", "flow", "town"];
+
+/// File ranges of shell text that is only data, so a wrong ID in it breaks
+/// nothing by itself: arguments of `echo` and `printf` (unless piped on),
+/// here-documents, and longer texts handed to a function or tool that is not
+/// known to evaluate them (`test_expect_success '…'`, `log "… 0000 …"`).
+fn printed(file: &FileCtx<'_>) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    for unit in extract(file.kind, file.source).units {
+        for region in unit.regions.iter().filter(|r| r.lang == Lang::Sh) {
+            let facts = analyze_region(region);
+            // `echo "$(git diff <id>)"`: the inner command does use it
+            let used: Vec<Range<usize>> = facts
+                .commands
+                .iter()
+                .filter(|c| program(c).is_some_and(|(n, _)| uses_values(n)))
+                .map(|c| c.span.clone())
+                .collect();
+            let mut add = |r: Range<usize>| {
+                let inner: Vec<_> = used
+                    .iter()
+                    .filter(|u| r.start < u.start && u.end <= r.end)
+                    .cloned()
+                    .collect();
+                for part in outside(r, &inner) {
+                    out.push(region.map.to_file_range(part));
+                }
+            };
+            for c in &facts.commands {
+                let Some((name, args)) = program(c) else {
+                    continue;
+                };
+                if matches!(name, "echo" | "printf" | "print") {
+                    if !consumed(&region.text, c, &facts) {
+                        add(c.span.clone());
+                    }
+                } else if !uses_values(name) {
+                    args.iter()
+                        .filter(|w| w.display().trim().contains(char::is_whitespace))
+                        .for_each(|w| add(w.span.clone()));
+                }
+            }
+            here_docs(&region.text).into_iter().for_each(&mut add);
+        }
+    }
+    out
+}
+
+/// The output of `c` is piped into something that reads the ID: any command
+/// but an external `git <name>`, which has its own idea of a null ID.
+fn consumed(text: &str, c: &CommandCall, facts: &Facts) -> bool {
+    let rest = text.get(c.span.end..).unwrap_or("").trim_start();
+    if !rest.starts_with('|') || rest.starts_with("||") {
+        return false;
+    }
+    let next = facts
+        .commands
+        .iter()
+        .position(|n| n.span.start >= c.span.end);
+    let git = next.and_then(|n| facts.git_calls.iter().find(|g| g.command == n));
+    !git.and_then(|g| g.sub_text())
+        .is_some_and(|s| EXTERNAL_SUBS.contains(&s))
+}
+
+/// Lines of here-documents that a git command does not read and that do not
+/// look like a script being written (`[ "$old" = 0000… ]`).
+fn here_docs(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    // delimiter, and whether git reads the text
+    let mut open: Option<(&str, bool)> = None;
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        let at = pos..pos + line.len();
+        pos = at.end;
+        let bare = line.trim();
+        if let Some((end, git)) = open {
+            let script = ["[ ", "==", " = ", "!=", "case "]
+                .iter()
+                .any(|s| line.contains(s));
+            if bare == end {
+                open = None;
+            } else if !git && !script {
+                out.push(at);
+            }
+            continue;
+        }
+        let Some((before, after)) = line.split_once("<<") else {
+            continue;
+        };
+        let word = after.trim_start_matches('-').trim_start();
+        let word = word.trim_start_matches(['\'', '"', '\\']);
+        let end = word
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(word.len());
+        if end > 0 && !word.starts_with(|c: char| c.is_ascii_digit()) {
+            open = Some((
+                &word[..end],
+                before.contains("git ") || after.contains("git "),
+            ));
+        }
+    }
+    out
 }
 
 /// Region bytes from the first to the last argument of a pattern program.
@@ -547,6 +676,13 @@ fn well_known_severity(file: &FileCtx<'_>) -> Severity {
     }
 }
 
+/// A 40-digit ID that is not a well-known one.
+fn other_sha1(lower: &[u8]) -> bool {
+    lower
+        .split(|c| !c.is_ascii_hexdigit())
+        .any(|run| run.len() == 40 && !WELL_KNOWN.iter().any(|w| w.sha1.as_bytes() == run))
+}
+
 pub(super) static G3203: LiteralRule = LiteralRule {
     meta: RuleMeta {
         code: "G3203",
@@ -557,7 +693,7 @@ pub(super) static G3203: LiteralRule = LiteralRule {
         confidence: Confidence::High,
         change: change::SHA256,
         explain: "The null object ID, the empty tree and the empty blob have other values in SHA-256 repositories, so comparisons with the SHA-1 values never match, and commands given them fail.\n\n\
-                  The severity is `error` in hooks, CI files, Dockerfiles and shell, and `warning` elsewhere. 40 zeros in a file that never mentions git lower the confidence.",
+                  The severity is `error` in hooks, CI files, Dockerfiles and shell, and `warning` elsewhere, also for shell text that is only printed or passed on (`echo`, here-documents). 40 zeros in a file that never mentions git lower the confidence, and so does a literal that also holds another SHA-1 ID: that is sample output.",
         fixes: &[
             fix(
                 "null-oid",
@@ -591,6 +727,10 @@ pub(super) static G3203: LiteralRule = LiteralRule {
             Example::silent(
                 "a.sh",
                 "zero=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')\n[ \"$old\" = \"$zero\" ]\n",
+            ),
+            Example::silent(
+                "a_test.go",
+                "in := \"diff --git a/f b/f\\nindex 0000000000000000000000000000000000000000..3ceaab5442b64a0c2b33dd25fae67ccdb4fd1ea8\"\n",
             ),
             Example::silent(
                 "a.sh",
@@ -627,6 +767,9 @@ pub(super) static G3203: LiteralRule = LiteralRule {
                 let minus = u8::from(
                     w.fix == "null-oid" && !file.source.text.to_ascii_lowercase().contains("git"),
                 );
+                // next to a real SHA-1 ID: sample output, bound to SHA-1 anyway
+                let code = matches!(file.kind, FileKind::Code(_));
+                let minus = minus + if code && other_sha1(b) { 2 } else { 0 };
                 out.push(Found {
                     range: at..end,
                     message: format!(
@@ -645,6 +788,45 @@ pub(super) static G3203: LiteralRule = LiteralRule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printed_ids_are_warnings() {
+        let z = "0".repeat(40);
+        let sev = |path: &str, t: &str| -> Vec<Severity> {
+            crate::engine::scan_text(path, &t.replace("ZERO", &z))
+                .iter()
+                .filter(|f| f.code == "G3203")
+                .map(|f| f.severity)
+                .collect()
+        };
+        for t in [
+            "echo \"refs/heads/main main x ZERO\" | git lfs pre-push origin url\n",
+            "printf 'blob %s\\n' ZERO > git.txt\n",
+            "cat >expect <<-EOF &&\n\tZERO missing\n\tEOF\ngit cat-file --batch-check\n",
+            "test_expect_success 'no such object' 'gitweb_run \"p=.git;h=ZERO\"'\n",
+        ] {
+            assert_eq!(sev("a.sh", t), [Severity::Warning], "{t}");
+        }
+        for t in [
+            "z40=ZERO # git\n",
+            "echo \"changed: $(git diff --name-only ZERO HEAD)\"\n",
+            "[ \"$(git rev-parse x)\" = ZERO ]\n",
+            "case $old in ZERO) git log ;; esac\n",
+            "echo \"ZERO $new refs/heads/x\" | .git/hooks/post-receive\n",
+            "echo \"create refs/heads/x ZERO\" | git update-ref --stdin\n",
+            "git update-ref --stdin <<EOF\ndelete refs/x ZERO\nEOF\n",
+            "cat > .git/hooks/pre-push <<'EOF'\n[ $sha = ZERO ] && exit 0\nEOF\n",
+            "assert_ne \"$(git rev-parse x)\" ZERO\n",
+            "sh -c 'test $(git rev-parse x) = ZERO'\n",
+        ] {
+            assert_eq!(sev("a.sh", t), [Severity::Error], "{t}");
+        }
+        let ci = "on: push\njobs:\n  a:\n    if: github.event.before != 'ZERO'\n    steps:\n      - run: echo \"ZERO is git's null ID\"\n";
+        assert_eq!(
+            sev(".github/workflows/a.yml", ci),
+            [Severity::Error, Severity::Warning]
+        );
+    }
 
     fn runs(t: &str) -> Vec<(u32, Option<u32>, bool)> {
         hex_runs(t, false)

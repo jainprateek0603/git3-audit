@@ -1,0 +1,55 @@
+# git3-audit scans its own repository. The entries below cover the places that
+# hold the patterns on purpose. Each one names its rules and files, so a new
+# finding anywhere else still shows up.
+
+# Premise scripts run the old behaviour to prove that Git 3.0 changed it.
+[[ignore]]
+rules = ["G3102"]
+paths = ["premises/G3102.sh"]
+reason = "premise script: writes ref files to show that Git 3.0 ignores them"
+
+[[ignore]]
+rules = ["G3104"]
+paths = ["premises/G3104.sh"]
+reason = "premise script: writes .git/HEAD to show that Git 3.0 ignores it"
+
+[[ignore]]
+rules = ["G3203"]
+paths = ["premises/G3203.sh"]
+reason = "premise script: uses the SHA-1 IDs that a SHA-256 repository does not know"
+
+[[ignore]]
+rules = ["G3404"]
+paths = ["premises/G3404.sh", "premises/fixes/G3404.sh"]
+reason = "premise and fix scripts: need a grafts file to test and to convert"
+
+[[ignore]]
+rules = ["G3405"]
+paths = ["premises/G3405.sh"]
+reason = "premise script: creates .git/branches and .git/remotes files"
+
+[[ignore]]
+rules = ["G3407"]
+paths = ["premises/G3407.sh"]
+reason = "premise script: sets core.preferSymlinkRefs"
+
+[[ignore]]
+rules = ["G3601"]
+paths = ["premises/G3601.sh"]
+reason = "premise script: relies on bare repository discovery to show the failure"
+
+[[ignore]]
+rules = ["G3401", "G3402", "G3403", "G3404", "G3405", "G3406"]
+paths = ["research/premise-probe.sh"]
+reason = "probes the removed commands and features themselves"
+
+# Rule code: the patterns the rules look for, and their examples.
+[[ignore]]
+rules = ["G3201", "G3202", "G3203"]
+paths = ["src/rules/g32xx.rs"]
+reason = "examples and constants of the object ID rules"
+
+[[ignore]]
+rules = ["G3201", "G3203"]
+paths = ["src/engine/prefilter.rs"]
+reason = "prefilter anchors of the object ID rules and their test"

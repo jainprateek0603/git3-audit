@@ -186,6 +186,9 @@ fn check(file: &FileCtx<'_>, u: &UnitCtx<'_>, out: &mut Out<'_>) {
             },
         };
         let Cwd::Known(dir) = &e.cwd else { continue };
+        if u.sourced.get().bare_allowed {
+            return;
+        }
         let minus = minus + u8::from(g.dynamic_exe) + u8::from(g.globals.unknown);
         out.sink.push(Hit {
             code: out.code,

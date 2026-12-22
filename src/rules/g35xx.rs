@@ -421,8 +421,17 @@ fn check(code: &'static str, file: &FileCtx<'_>, u: &UnitCtx<'_>, sink: &mut Sin
     }
     let text = uncommented(&file.source.text);
     // GitHub-hosted runner images ship Rust; job containers do not.
+    // `ubuntu-slim` is the exception: no Rust (actions/runner-images).
     if file.kind == FileKind::GhaWorkflow && !text.contains("container:") {
-        return;
+        let (region, c, ..) = builds[0];
+        let at = u.unit.regions[region].map.to_file(c.span.start);
+        let slim = text
+            .get(..at)
+            .and_then(|t| t.rsplit_once("runs-on:"))
+            .is_some_and(|(_, r)| r.lines().next().is_some_and(|l| l.contains("ubuntu-slim")));
+        if !slim {
+            return;
+        }
     }
 
     // Sources, in order; a later `git checkout v2.x` picks the version.
@@ -591,7 +600,7 @@ pub(super) static G3501: BuildRule = BuildRule {
         confidence: Confidence::Medium,
         change: change::RUST,
         explain: "Git's Makefile and Meson builds need a Rust toolchain by default since 2.55. The opt-outs, `NO_RUST` and `-Drust=disabled`, go away in Git 3.0.\n\n\
-                  The severity is `error` for Git 2.55 and later and for unknown versions, and `warning` for older versions and builds that opt out. GitHub workflow jobs without a `container:` are not reported, because the hosted runners ship Rust.",
+                  The severity is `error` for Git 2.55 and later and for unknown versions, and `warning` for older versions and builds that opt out. GitHub workflow jobs without a `container:` are not reported, because the hosted runners ship Rust. `ubuntu-slim` is the exception and is reported.",
         fixes: &[
             fix(
                 "apt",
@@ -635,6 +644,10 @@ pub(super) static G3501: BuildRule = BuildRule {
                 ".gitlab-ci.yml",
                 "build:\n  image: debian:12\n  script:\n    - git clone https://git.kernel.org/pub/scm/git/git.git\n    - cd git\n    - meson setup build\n    - ninja -C build\n",
             ),
+            Example::fires(
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  a:\n    runs-on: ubuntu-slim\n    steps:\n      - run: git clone https://github.com/git/git && make -C git\n",
+            ),
             Example::silent(
                 "Dockerfile",
                 "FROM debian:12\nRUN apt-get install -y make gcc rustc cargo\nRUN git clone https://github.com/git/git && cd git && make install\n",
@@ -662,6 +675,10 @@ pub(super) static G3501: BuildRule = BuildRule {
             Example::silent(
                 ".github/workflows/ci.yml",
                 "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: git clone https://github.com/git/git && make -C git\n",
+            ),
+            Example::silent(
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  l:\n    runs-on: ubuntu-slim\n    steps:\n      - run: make lint\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: git clone https://github.com/git/git && make -C git\n",
             ),
         ],
     },

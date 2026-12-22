@@ -34,7 +34,7 @@
 | G3402 | removed-pack-redundant | error | high | already-broken(2.41) | v0.1 |
 | G3403 | removed-name-rev-stdin | error | high | enforced (R3) | v0.1 |
 | G3404 | removed-grafts | warning | high | announced (R7) | v0.1 |
-| G3405 | removed-legacy-remote-dirs | error | high | enforced (R4) | v0.1 |
+| G3405 | removed-legacy-remote-dirs | error/warning | high | enforced (R4) | v0.1 |
 | G3406 | removed-comment-char-auto | error | high | enforced (R5) | v0.1 |
 | G3407 | removed-prefer-symlink-refs | warning | high | enforced (R6) | v0.1 |
 | G3501 | git-source-build-needs-rust | error/warning | medium | already-broken(2.55) / C5 | v0.1 |
@@ -49,6 +49,13 @@ v0.1 ships 20 rules. v0.2 adds 5 (G3204–G3207 medium-confidence, G3602) plus t
 ---
 
 ## G31xx — Ref storage (reftable default)
+
+For G3101–G3105:
+
+- `GITDIR` is `.git`, `$GIT_DIR`, or a variable whose name says so (`$gitdir`, `$git_common_dir`, `$__git_repo_path`). `$x/packed-refs` and `$x/<pseudoref>` count for any variable.
+- Silent when the unit keeps to the files backend: every `git init` in it asks for `--ref-format=files`, or it names Git's `REFFILES` test prerequisite. Stale `*.lock` files are silent too.
+- Lower confidence when the unit mentions `reftable`: it most likely handles both.
+- `warning` when a path is built but its use is not visible.
 
 ### G3101 `refs-file-read`
 
@@ -161,8 +168,9 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 - **Fires on:** literals `0000000000000000000000000000000000000000` (null OID), `4b825dc642cb6eb9a060e54bf8d69288fbee4904` (empty tree), `e69de29bb2d1d6434b8b29ae775ad8c2e48c5391` (empty blob).
 - **Severity:**
   - `error` in hook files (`pre-receive`, `update`, `post-receive`, `pre-push`, `reference-transaction`) and CI/shell units;
+  - `warning` in shell text that is only data: `echo`/`printf` output not piped to a program that uses it, here-documents, longer texts given to an unknown command;
   - `warning` elsewhere.
-  - Confidence drops to medium for 40 zeros in files that never mention git.
+  - Confidence drops to medium for 40 zeros in files that never mention git, and to low for code literals that also hold another SHA-1 ID (test data).
 - **Why:** SHA-256 values differ. Null OID is 64 zeros; empty tree is `6ef19b41…5321`; empty blob is `473a0f4c…1813` (probe ✅).
 - **Fix** (all versions):
   - null OID, length-agnostic test: `case $oid in *[!0]*) … ;; *) # all zeros ;; esac`, or `zero=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')`;
@@ -206,6 +214,7 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
   - `HEAD:master` (destination only);
   - remote-tracking refs (`origin/master`);
   - repos obtained by `git clone`;
+  - `show-ref` after a fetch, which only asks whether the branch exists;
   - any `master` with no init in the unit.
 - **Why:** 3.0 names the first branch `main` (C3; `refs.c` ✅).
 - **Fix:**
@@ -248,6 +257,7 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 ### G3405 `removed-legacy-remote-dirs`
 
 - **Fires on:** any access to `GITDIR/remotes/**` or `GITDIR/branches/**`. These are root-level dirs; **not** `refs/remotes/`, which is G3101.
+- **Severity:** `error` for writes; `warning` for reads and existence checks, because an absent directory is normal.
 - **Silent:** deleting them (`rm -rf .git/branches`), which stays harmless.
 - **Fix:** `git remote add <name> <url>`. To migrate existing entries (Git's hint): `git remote rename <name> <name>`.
 
@@ -276,7 +286,7 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
   1. obtains Git source: `git clone …git/git(.git)` from GitHub or kernel.org, a download of `git-<ver>.tar.{gz,xz}` from kernel.org mirrors, or similar;
   2. builds it: `make … [install]`, `./configure`, `meson setup`/`ninja` in that tree;
   3. and shows **no Rust toolchain evidence** in the same stage or its `FROM` ancestry: `rustup`, `cargo`, `rustc`, distro package installs containing `rust`/`rustc`/`cargo`, or `FROM rust:*`.
-- **Silent:** GitHub workflows without a job `container:` (hosted runner images ship Rust); builds in `contrib/` or `Documentation/`; documentation-only `make` targets.
+- **Silent:** GitHub workflows without a job `container:` (hosted runner images ship Rust, except `ubuntu-slim`, which is reported); builds in `contrib/` or `Documentation/`; documentation-only `make` targets.
 - **Version** is parsed from the tarball name, `--branch vX`, `ARG/ENV GIT_VERSION=X`:
   - ≥ 2.55, unknown or `master` → `error`;
   - < 2.55 → `warning` ("breaks when bumped").
@@ -298,7 +308,7 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
   - it was created in the unit (`git init --bare X`, `git clone --bare|--mirror … X`) → confidence high;
   - or its name ends in `.git` and is not `.git` itself → confidence medium.
 - **Silent:**
-  - `--git-dir=X`, `GIT_DIR=X` (prefix or export), `git --bare …`, `-c safe.bareRepository=all`, an earlier `git config --global safe.bareRepository all`;
+  - `--git-dir=X`, `GIT_DIR=X` (prefix or export), `git --bare …`, `-c safe.bareRepository=all`, an earlier `git config --global safe.bareRepository all`, also in a file of the tree that the script sources;
   - commands that don't discover a repo (`init`, `clone`, `ls-remote <url>`, `version`, `config --global`; probe ✅);
   - **hook files**, because Git exports `GIT_DIR` to hooks.
 - **Why:** C4. Probe ✅ shows `fatal: cannot use bare repository … (safe.bareRepository is 'explicit')`.
@@ -319,8 +329,8 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 - **Fires when** `Init{pins.object_format = none}` is followed, in the same unit and directory, by `fetch`, `pull` or `remote add -f` from a remote that is **not** a repo created in the same unit. One finding per init.
   - Example (the CI idiom for fetching one SHA): `git init src && cd src && git remote add origin "$URL" && git fetch --depth 1 origin "$SHA"`.
 - **Silent:**
-  - pinned format (`--object-format`, `-c init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, earlier `config`);
-  - local remotes created in the unit, since both sides share the new default. An unexplained remote name or variable counts as one when the unit also runs `git init --bare`;
+  - pinned format (`--object-format`, `-c init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, earlier `config`), also in a file of the tree that the script sources;
+  - local remotes created in the unit, since both sides share the new default. An unexplained remote name or variable counts as one when the unit, or a file it sources, also runs `git init --bare` for another repository;
   - `git clone`.
 - **Confidence:** high when the remote is a URL (`https://`, `ssh://`, `git@`, `git://`) or a URL-named variable; otherwise medium.
 - **Why:** 3.0 makes the new repo SHA-256. A SHA-1 server answers `fatal: mismatched algorithms: client sha256; server sha1` (probe ✅). Most GitHub repos are SHA-1.

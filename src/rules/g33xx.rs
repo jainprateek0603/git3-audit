@@ -146,7 +146,9 @@ fn master_use(g: &GitCall) -> Option<(&Word, bool)> {
             let w = pos.into_iter().find(|w| w.is("master"))?;
             Some((w, false))
         }
-        s if REV_SUBS.contains(&s) => word_for(g, names_master).map(|w| (w, false)),
+        // `show-ref` asks which refs exist: in a repository filled by a fetch,
+        // no local `master` is a normal answer in every version.
+        s if REV_SUBS.contains(&s) => word_for(g, names_master).map(|w| (w, s == "show-ref")),
         _ => None,
     }
 }
@@ -194,6 +196,10 @@ fn report(
 
 fn check(u: &UnitCtx<'_>, out: &mut Out<'_>) {
     let events = &u.facts.events;
+    let inits = events.iter().any(|e| matches!(e.event, Event::Init { .. }));
+    if !inits || u.sourced.get().branch {
+        return;
+    }
     let git = |e: &EventAt| e.git.map(|i| &u.facts.regions[e.region].git_calls[i]);
     let mut repos: Vec<Repo> = Vec::new();
     let mut remotes: Vec<(String, Cwd)> = Vec::new();
@@ -396,6 +402,10 @@ pub(super) static G3301: FactRule = FactRule {
             Example::silent(
                 "a.sh",
                 "git init r && cd r && git remote add origin \"$URL\" && git fetch origin && git checkout master && git log origin/master\n",
+            ),
+            Example::silent(
+                "install.sh",
+                "git init \"$DIR\"\ngit --git-dir=\"$DIR/.git\" fetch origin tag \"$V\" --depth=1\nif [ -n \"$(git --git-dir=\"$DIR/.git\" show-ref refs/heads/master)\" ]; then echo old; fi\n",
             ),
             Example::silent(
                 "a.sh",

@@ -15,7 +15,7 @@ Finds: Git built from source without a Rust toolchain.
 
 Git's Makefile and Meson builds need a Rust toolchain by default since 2.55. The opt-outs, `NO_RUST` and `-Drust=disabled`, go away in Git 3.0.
 
-The severity is `error` for Git 2.55 and later and for unknown versions, and `warning` for older versions and builds that opt out. GitHub workflow jobs without a `container:` are not reported, because the hosted runners ship Rust.
+The severity is `error` for Git 2.55 and later and for unknown versions, and `warning` for older versions and builds that opt out. GitHub workflow jobs without a `container:` are not reported, because the hosted runners ship Rust. `ubuntu-slim` is the exception and is reported.
 
 ## Fixes
 
@@ -76,6 +76,17 @@ build:
     - ninja -C build
 ```
 
+`.github/workflows/ci.yml`
+
+```yaml
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-slim
+    steps:
+      - run: git clone https://github.com/git/git && make -C git
+```
+
 Not reported:
 
 `Dockerfile`
@@ -127,6 +138,21 @@ git -C git log -1
 ```yaml
 on: push
 jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git clone https://github.com/git/git && make -C git
+```
+
+`.github/workflows/ci.yml`
+
+```yaml
+on: push
+jobs:
+  l:
+    runs-on: ubuntu-slim
+    steps:
+      - run: make lint
   a:
     runs-on: ubuntu-latest
     steps:

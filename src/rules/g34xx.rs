@@ -236,7 +236,7 @@ pub(super) static G3405: FactRule = FactRule {
         confidence: Confidence::High,
         change: change::REMOTE_DIRS,
         explain: "Git 3.0 no longer reads remotes from files in `.git/remotes/` and `.git/branches/`. Only remotes in the config count.\n\n\
-                  Deleting these directories is harmless and is not reported.",
+                  Deleting these directories is harmless and is not reported. Only reading or testing them is a warning.",
         fixes: &[fix(
             "remote-add",
             "`git remote add <name> <url>`; migrate an existing file with `git remote rename <name> <name>`",
@@ -258,7 +258,16 @@ pub(super) static G3405: FactRule = FactRule {
                 // cleaning them up is harmless
                 if matches!(dir, Some("remotes" | "branches")) && a.mode != AccessMode::Delete {
                     let msg = format!("Git 3.0 no longer reads remotes from `{}`", a.path.raw);
+                    let from = out.sink.hits.len();
                     out.hit(region, &a.span, msg, u8::from(a.degraded), None);
+                    // looking there finds nothing new, but fails nothing either
+                    let looks = matches!(
+                        a.mode,
+                        AccessMode::Read | AccessMode::List | AccessMode::Exists
+                    );
+                    if looks {
+                        out.sink.hits[from].1.severity = Some(Severity::Warning);
+                    }
                 }
             }
         }

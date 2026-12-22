@@ -36,6 +36,15 @@ impl PathExpr {
     }
 }
 
+const ONLY_IN_GIT_DIR: &[&str] = &[
+    "packed-refs",
+    "ORIG_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "REBASE_HEAD",
+    "BISECT_EXPECTED_REV",
+];
+
 const REV_PARSE_DIRS: &[&str] = &["--git-dir", "--git-common-dir", "--absolute-git-dir"];
 
 /// Path inside the git dir, if `p` is spelled relative to one.
@@ -77,10 +86,34 @@ pub fn git_rel(p: &str) -> Option<String> {
     {
         return Some(clean(&r[close + 1..]));
     }
+    if let Some(r) = named_root(p) {
+        return Some(r);
+    }
     // .git as a path component (not .github, .gitignore, foo.git)
     let comps: Vec<&str> = p.split(['/', '\\']).collect();
     let k = comps.iter().position(|c| *c == ".git")?;
     Some(clean(&comps[k + 1..].join("/")))
+}
+
+/// Variables whose name says they hold the git dir (`$gitdir/HEAD`,
+/// `${git_common_dir}/refs`), and `$any/packed-refs` or `$any/ORIG_HEAD`,
+/// names that only occur in one.
+fn named_root(p: &str) -> Option<String> {
+    let r = p.strip_prefix('$')?;
+    let r = r.strip_prefix('{').unwrap_or(r);
+    let end = r.find(|c: char| !c.is_ascii_alphanumeric() && c != '_')?;
+    let (name, rest) = r.split_at(end);
+    let rest = rest.strip_prefix('}').unwrap_or(rest);
+    if name.is_empty() || !rest.starts_with('/') {
+        return None;
+    }
+    let rel = clean(rest);
+    let name: String = name.to_ascii_lowercase().replace('_', "");
+    (matches!(
+        name.as_str(),
+        "gitdir" | "gitcommondir" | "commongitdir" | "gitrepopath" | "dotgit"
+    ) || ONLY_IN_GIT_DIR.contains(&rel.as_str()))
+    .then_some(rel)
 }
 
 /// `$(…)rest` or `` `…`rest `` at the start of `p` → (inner, rest).
@@ -145,6 +178,14 @@ mod tests {
             (".gitignore", None),
             ("foo.git/HEAD", None),
             ("$GIT_DIRX/HEAD", None),
+            ("$gitdir/HEAD", Some("HEAD")),
+            ("${git_common_dir}/refs/$r", Some("refs/$r")),
+            ("\"$__git_repo_path\"/REVERT_HEAD", Some("REVERT_HEAD")),
+            ("$g/CHERRY_PICK_HEAD", Some("CHERRY_PICK_HEAD")),
+            ("$g/HEAD", None),
+            ("$remote/HEAD", None),
+            ("$gitdir_new/HEAD", None),
+            ("$gitdir/../HEAD.txt", Some("../HEAD.txt")),
         ];
         for (p, want) in cases {
             assert_eq!(git_rel(p).as_deref(), want, "{p}");

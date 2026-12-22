@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analyze::UnitFacts;
 use crate::classify::FileKind;
+use crate::engine::Sourced;
 use crate::extract::Unit;
 use crate::source::{Pos, Source};
 use crate::version::GitVersion;
@@ -305,6 +306,8 @@ pub struct FileCtx<'a> {
 pub struct UnitCtx<'a> {
     pub unit: &'a Unit,
     pub facts: &'a UnitFacts,
+    /// Settings from the shell files the script sources.
+    pub sourced: &'a Sourced<'a>,
 }
 
 /// A rule implementation.

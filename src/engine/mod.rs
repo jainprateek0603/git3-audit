@@ -2,7 +2,7 @@
 //! rules → findings (policy, suppression). Output is deterministic.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use std::panic::{self, AssertUnwindSafe};
 
@@ -19,8 +19,10 @@ use crate::{Error, source};
 
 mod findings;
 mod prefilter;
+mod sourced;
 
 pub use prefilter::{DEFAULT_ANCHORS, Prefilter};
+pub use sourced::{Inherited, Sourced};
 
 /// Options for one scan.
 #[derive(Debug, Clone)]
@@ -139,7 +141,7 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
         .par_iter()
         .map(|cand| {
             panic::catch_unwind(AssertUnwindSafe(|| {
-                process(cand, max, &pre, &rules, policy)
+                process(cand, &options.root, max, &pre, &rules, policy)
             }))
             .unwrap_or_else(|p| Outcome::Panicked(panic_message(&p)))
         })
@@ -222,13 +224,17 @@ struct Stats {
 
 fn process(
     cand: &discover::FileCandidate,
+    root: &Path,
     max: u64,
     pre: &Prefilter,
     rules: &[&dyn Rule],
     policy: &Policy,
 ) -> Outcome {
     match load(cand, max) {
-        Ok(f) => Outcome::Scanned(check(&f, pre, rules, policy)),
+        Ok(f) => {
+            let sourced = Sourced::new(Some(root), &f.rel, f.kind, &f.source.text, max);
+            Outcome::Scanned(check(&f, &sourced, pre, rules, policy))
+        }
         Err(reason) => Outcome::Skipped(reason),
     }
 }
@@ -242,14 +248,27 @@ pub(crate) fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         kind: classify::classify(rel, text.as_bytes()).unwrap(),
         source,
     };
-    let done = check(&f, &Prefilter::default(), rules::RULES, &Policy::default());
+    let sourced = Sourced::new(None, &f.rel, f.kind, &f.source.text, 0);
+    let done = check(
+        &f,
+        &sourced,
+        &Prefilter::default(),
+        rules::RULES,
+        &Policy::default(),
+    );
     done.extracted
         .map(|(_, stats)| stats.findings)
         .unwrap_or_default()
 }
 
 /// Prefilter, extract, analyse and run the rules on one loaded file.
-fn check(f: &LoadedFile, pre: &Prefilter, rules: &[&dyn Rule], policy: &Policy) -> Scanned {
+fn check(
+    f: &LoadedFile,
+    sourced: &Sourced<'_>,
+    pre: &Prefilter,
+    rules: &[&dyn Rule],
+    policy: &Policy,
+) -> Scanned {
     // A gitconfig alias (`wc = whatchanged`) has no anchor in its text.
     let read = f.kind == FileKind::GitConfig || pre.hit(&f.source.text);
     let extracted = read.then(|| {
@@ -273,7 +292,11 @@ fn check(f: &LoadedFile, pre: &Prefilter, rules: &[&dyn Rule], policy: &Policy) 
             }
             stats.events += uf.events.len();
             sink.unit = Some(i);
-            let uctx = UnitCtx { unit, facts: &uf };
+            let uctx = UnitCtx {
+                unit,
+                facts: &uf,
+                sourced,
+            };
             for rule in rules {
                 rule.check_unit(&ctx, &uctx, &mut sink);
             }
@@ -327,6 +350,51 @@ fn load(cand: &discover::FileCandidate, max: u64) -> Result<LoadedFile, &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test suite's shared library decides what `git init` creates.
+    #[test]
+    fn sourced_files_set_defaults() {
+        let test = "#!/bin/sh\n. \"$(dirname \"$0\")/lib/testlib.sh\"\n\
+                    git init a\ngit -C a log master\n\
+                    git init --bare b\ngit -C b gc\n";
+        let codes = |lib: Option<&str>| -> Vec<&'static str> {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("t/lib")).unwrap();
+            std::fs::write(dir.path().join("t/a.sh"), test).unwrap();
+            if let Some(lib) = lib {
+                std::fs::write(dir.path().join("t/lib/testlib.sh"), ". ./more.sh\n").unwrap();
+                std::fs::write(dir.path().join("t/lib/more.sh"), lib).unwrap();
+            }
+            let r = scan(&ScanOptions::new(dir.path())).unwrap();
+            r.findings.iter().map(|f| f.code).collect()
+        };
+        assert_eq!(codes(None), ["G3301", "G3601"]);
+        assert_eq!(codes(Some("echo git\n")), ["G3301", "G3601"]);
+        assert_eq!(
+            codes(Some("git config --global safe.bareRepository all\n")),
+            ["G3301"]
+        );
+        assert_eq!(
+            codes(Some("git config --global init.defaultBranch master\n")),
+            ["G3601"]
+        );
+    }
+
+    #[test]
+    fn sourced_helper_makes_the_remote() {
+        let test = "#!/bin/sh\n. ./lib.sh\ngit init a\ncd a\n\
+                    git remote add origin \"$GITSERVER_URL/r\"\ngit fetch origin\n";
+        let n = |lib: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("a.sh"), test).unwrap();
+            std::fs::write(dir.path().join("lib.sh"), lib).unwrap();
+            let r = scan(&ScanOptions::new(dir.path())).unwrap();
+            r.findings.iter().filter(|f| f.code == "G3701").count()
+        };
+        assert_eq!(n("echo git\n"), 1);
+        assert_eq!(n("setup() { git init --bare \"$1.git\"; }\n"), 0);
+        assert_eq!(n("export GIT_DEFAULT_HASH=sha1\n"), 0);
+    }
 
     #[test]
     fn counts_kinds_and_skips() {

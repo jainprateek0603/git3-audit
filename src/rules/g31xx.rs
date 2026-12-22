@@ -2,10 +2,11 @@
 //! reflogs, HEAD and pseudorefs are no longer files in the git dir.
 
 use super::{
-    ALL_GIT, Confidence, Example, FactRule, FixTemplate, Out, Premise, PremiseStatus, RuleMeta,
-    Severity, UnitCtx, change,
+    ALL_GIT, At, Confidence, Example, FactRule, FixTemplate, Hit, Out, Premise, PremiseStatus,
+    RuleMeta, Severity, UnitCtx, change,
 };
-use crate::analyze::{AccessMode, FileAccess};
+use crate::analyze::{AccessMode, Event, FileAccess};
+use crate::extract::{Lang, Region};
 use crate::version::GitVersion;
 
 const fn fix(id: &'static str, text: &'static str) -> FixTemplate {
@@ -26,8 +27,39 @@ const PSEUDOREFS: &[&str] = &[
     "BISECT_EXPECTED_REV",
 ];
 
+/// The unit keeps to the files backend: every repository it creates asks for
+/// `--ref-format=files`, or it is a test Git's framework skips without the
+/// `REFFILES` prerequisite.
+fn files_backend(u: &UnitCtx<'_>) -> bool {
+    let mut pins = u.facts.events.iter().filter_map(|e| match &e.event {
+        Event::Init { pins, .. } => Some(pins.ref_format.as_deref() == Some("files")),
+        _ => None,
+    });
+    let pinned = pins.next() == Some(true) && pins.all(|p| p);
+    pinned || u.unit.regions.iter().any(|r| r.text.contains("REFFILES"))
+}
+
+/// Confidence steps for a unit that checks for reftable itself: it most
+/// likely takes this path only without it. Source files are larger, so there
+/// the check may be about other code.
+fn knows_reftable(u: &UnitCtx<'_>) -> u8 {
+    let check = |r: &Region| -> u8 {
+        if !r.text.contains("reftable") {
+            0
+        } else if matches!(r.lang, Lang::Code(_)) {
+            1
+        } else {
+            2
+        }
+    };
+    u.unit.regions.iter().map(check).max().unwrap_or(0)
+}
+
 /// Accesses to git-dir paths, with the path inside the git dir.
 fn each(u: &UnitCtx<'_>, mut f: impl FnMut(usize, &FileAccess, &str)) {
+    if u.facts.regions.iter().all(|r| r.accesses.is_empty()) || files_backend(u) {
+        return;
+    }
     for (region, facts) in u.facts.regions.iter().enumerate() {
         for a in &facts.accesses {
             if let Some(rel) = a.path.git_rel.as_deref() {
@@ -44,7 +76,11 @@ fn is_write(m: AccessMode) -> bool {
 
 /// Files the reftable backend replaces. The empty `refs/` directory itself
 /// still exists, so `test -d .git/refs` and `mkdir .git/refs` keep working.
+/// Clearing stale `*.lock` files finds nothing to do and is harmless.
 fn is_ref_file(rel: &str, mode: AccessMode) -> bool {
+    if rel.ends_with(".lock") {
+        return false;
+    }
     if rel == "refs" {
         return !matches!(mode, AccessMode::Exists | AccessMode::Write);
     }
@@ -65,6 +101,7 @@ pub(super) static G3101: FactRule = FactRule {
         confidence: Confidence::High,
         change: change::REFTABLE,
         explain: "Refs and reflogs live in `.git/reftable/`. `.git/refs/heads` is a file, not a directory, and `.git/packed-refs` and `.git/logs/` do not exist, so reading, listing or testing them finds nothing.\n\n\
+                  Scripts that create their repositories with `--ref-format=files` are not reported, and a check for reftable in the same script lowers the confidence. A path built in code whose use is not visible is a warning.\n\n\
                   The `.git/refs` directory itself still exists: `test -d .git/refs` and `mkdir .git/refs` keep working and are not reported.",
         fixes: &[
             fix(
@@ -89,11 +126,28 @@ pub(super) static G3101: FactRule = FactRule {
                 "a.sh",
                 "[ -f .git/refs/heads/$b ] && find .git/refs -type f\n",
             ),
+            Example::fires(
+                "a.sh",
+                "grep x \"$gitdir/packed-refs\" \"$common/packed-refs\"\n",
+            ),
             Example::fires("a.sh", "tail -1 $(git rev-parse --git-dir)/logs/HEAD\n"),
             Example::fires(
                 "a.py",
                 "open(os.path.join(r, '.git', 'refs', 'heads', b))\n",
             ),
+            Example::silent(
+                "a.sh",
+                "git init --ref-format=files r\ncat r/.git/refs/heads/main\n",
+            ),
+            Example::silent(
+                "t/t1409-packed-refs.sh",
+                "if ! test_have_prereq REFFILES\nthen\n  test_done\nfi\ngrep -q '^#' .git/packed-refs\n",
+            ),
+            Example::silent(
+                "a.sh",
+                "test -d .git/reftable && exit 0\ncat .git/packed-refs\n",
+            ),
+            Example::silent("a.sh", "ls .git/refs/heads/main.lock\n"),
             Example::silent("a.sh", "git rev-parse --verify -q refs/heads/main\n"),
             Example::silent("a.sh", "echo .git/refs/heads/x; [ -d .git/refs ]\n"),
             Example::silent("a.sh", "cat .git/FETCH_HEAD .git/config\n"),
@@ -113,7 +167,7 @@ pub(super) static G3101: FactRule = FactRule {
                 _ if rel == "packed-refs" => "for-each-ref",
                 _ => "rev-parse",
             };
-            access(out, region, a, id, |p| {
+            access(out, u, region, a, id, |p| {
                 format!(
                     "`{p}` holds no refs or reflogs in Git 3.0 repositories: they are kept in reftable"
                 )
@@ -151,6 +205,7 @@ pub(super) static G3102: FactRule = FactRule {
             Example::fires("a.sh", "mv .git/refs/heads/a .git/refs/heads/b\n"),
             Example::fires("a.sh", "sed -i '/old/d' .git/packed-refs\n"),
             Example::fires("a.js", "fs.writeFileSync('.git/refs/heads/x', sha)\n"),
+            Example::silent("a.sh", "rm -f .git/refs/remotes/origin/*.lock\n"),
             Example::silent("a.sh", "git update-ref refs/heads/x \"$sha\"\n"),
             Example::silent("a.sh", "git branch -D x; rm -f .git/index.lock\n"),
             Example::silent("a.sh", "cat .git/refs/heads/main > sha.txt\n"),
@@ -167,7 +222,7 @@ pub(super) static G3102: FactRule = FactRule {
                 AccessMode::Move => "rename",
                 _ => "update-ref",
             };
-            access(out, region, a, id, |p| {
+            access(out, u, region, a, id, |p| {
                 format!(
                     "changing `{p}` fails or is ignored in Git 3.0 repositories: refs and reflogs are kept in reftable"
                 )
@@ -204,6 +259,7 @@ pub(super) static G3103: FactRule = FactRule {
             Example::fires("a.sh", "cat .git/HEAD\n"),
             Example::fires("a.sh", "sed 's#ref: refs/heads/##' .git/HEAD\n"),
             Example::fires("a.sh", "read -r h < .git/HEAD\n"),
+            Example::fires("a.sh", "read -r h < \"$gitdir/HEAD\"\n"),
             Example::fires("a.py", "h = open('.git/HEAD').read()\n"),
             Example::fires("a.go", "b, _ := os.ReadFile(\".git/HEAD\")\n"),
             Example::silent("a.sh", "test -f .git/HEAD && [ -e .git/HEAD ]\n"),
@@ -222,7 +278,8 @@ pub(super) static G3103: FactRule = FactRule {
                     "`{}` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable",
                     a.path.raw
                 );
-                out.hit(region, &a.span, msg, u8::from(a.degraded) + extra, None);
+                let minus = u8::from(a.degraded) + extra + knows_reftable(u);
+                out.hit(region, &a.span, msg, minus, None);
             }
         });
     },
@@ -262,7 +319,7 @@ pub(super) static G3104: FactRule = FactRule {
     check: |u, out| {
         each(u, |region, a, rel| {
             if rel == "HEAD" && is_write(a.mode) {
-                access(out, region, a, "symbolic-ref", |p| {
+                access(out, u, region, a, "symbolic-ref", |p| {
                     format!(
                         "changing `{p}` does not move HEAD in Git 3.0 repositories, and Git reports no error: HEAD is kept in reftable"
                     )
@@ -295,6 +352,10 @@ pub(super) static G3105: FactRule = FactRule {
         examples: &[
             Example::fires("a.sh", "[ -f .git/CHERRY_PICK_HEAD ] && echo picking\n"),
             Example::fires("a.sh", "cat .git/ORIG_HEAD\n"),
+            Example::fires(
+                "a.sh",
+                "# git prompt\nif test -f \"$g/REVERT_HEAD\"; then r=1; fi\n",
+            ),
             Example::fires("a.py", "if os.path.exists('.git/REBASE_HEAD'): pass\n"),
             Example::fires("a.sh", "test -e $(git rev-parse --git-path REVERT_HEAD)\n"),
             Example::silent("a.sh", "cat .git/FETCH_HEAD; [ -f .git/MERGE_HEAD ]\n"),
@@ -313,7 +374,7 @@ pub(super) static G3105: FactRule = FactRule {
                     AccessMode::Delete => "delete",
                     _ => "verify",
                 };
-                access(out, region, a, id, |p| {
+                access(out, u, region, a, id, |p| {
                     format!(
                         "`{p}` is not a file in Git 3.0 repositories: {rel} is kept in reftable"
                     )
@@ -325,16 +386,24 @@ pub(super) static G3105: FactRule = FactRule {
 
 fn access(
     out: &mut Out<'_>,
+    u: &UnitCtx<'_>,
     region: usize,
     a: &FileAccess,
     fix: &'static str,
     message: impl Fn(&str) -> String,
 ) {
-    out.hit(
-        region,
-        &a.span,
-        message(&a.path.raw),
-        u8::from(a.degraded),
-        Some(fix),
-    );
+    // A path is built, its use is not visible: worth a look, not a failure.
+    let severity = (a.mode == AccessMode::Unknown).then_some(Severity::Warning);
+    out.sink.push(Hit {
+        code: out.code,
+        at: At::Region {
+            region,
+            span: a.span.clone(),
+        },
+        message: message(&a.path.raw),
+        minus: u8::from(a.degraded) + knows_reftable(u),
+        fix: Some(fix),
+        related: Vec::new(),
+        severity,
+    });
 }

@@ -10,8 +10,12 @@
 //!   by the lexer.
 //! - Nested scripts (`sh -c '…'`, `eval '…'`, heredocs fed to a shell) are
 //!   re-parsed with included ranges, so offsets stay region offsets.
+//! - zsh-only expansions (`${${x}:h}`, `${(f)x}`) are never valid bash, and one
+//!   of them can turn the next hundred lines into a string. If a parse has
+//!   errors, they are masked at the same length and the text is parsed again.
 //! - Each parse has a time budget; a cancelled parse lexes the whole region.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
@@ -73,7 +77,16 @@ fn commands_with(p: &mut Parser, text: &str) -> Out {
         ..State::default()
     };
     match parse(p, src, &[], BUDGET) {
-        Some(tree) => collect(p, src, &lines, &tree, &[], false, &mut st),
+        Some(mut tree) => {
+            let mut code = Cow::Borrowed(src);
+            if tree.root_node().has_error()
+                && let Some(masked) = mask_zsh(src)
+                && let Some(t) = parse(p, &masked, &[], BUDGET)
+            {
+                (tree, code) = (t, Cow::Owned(masked));
+            }
+            collect(p, (src, &code), &lines, &tree, &[], false, &mut st);
+        }
         None => {
             let (cmds, redirects) = lex::commands(text, 0..text.len());
             let q = ParseQuality {
@@ -192,6 +205,70 @@ fn parse(p: &mut Parser, src: &[u8], ranges: &[Range], budget: Duration) -> Opti
     }
     let _ = p.set_included_ranges(&[]);
     tree
+}
+
+/// `src` with zsh-only `${…}` expansions on one line replaced by `${ZZZ}` of
+/// the same length (`ZZ$(cmd)Z` if they run commands). None: nothing to mask.
+fn mask_zsh(src: &[u8]) -> Option<Vec<u8>> {
+    const MARKS: &[&[u8]] = &[b"${(", b"${${", b"${$(", b"[("];
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0;
+    while i + 1 < src.len() {
+        if src[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if !src[i..].starts_with(b"${") {
+            i += 1;
+            continue;
+        }
+        let Some(end) = closing(src, i + 1) else {
+            i += 2;
+            continue;
+        };
+        let exp = &src[i..end];
+        if !MARKS.iter().any(|m| exp.windows(m.len()).any(|w| w == *m)) {
+            i += 2; // look inside too
+            continue;
+        }
+        let out = out.get_or_insert_with(|| src.to_vec());
+        if exp.windows(2).any(|w| w == b"$(") {
+            let mut k = i;
+            while k < end {
+                match closing(src, k + 1).filter(|_| src[k..].starts_with(b"$(")) {
+                    Some(e) => k = e,
+                    None => {
+                        out[k] = b'Z';
+                        k += 1;
+                    }
+                }
+            }
+        } else {
+            out[i + 2..end - 1].fill(b'Z');
+        }
+        i = end;
+    }
+    out
+}
+
+/// End of the bracket pair opening at `open`: same line, at most 512 bytes on.
+fn closing(src: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (k, &c) in src.iter().enumerate().skip(open).take(512) {
+        match c {
+            b'{' | b'(' => depth += 1,
+            b'}' | b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(k + 1);
+                }
+            }
+            b'\n' => return None,
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn point_at(src: &[u8], byte: usize) -> Point {
@@ -315,7 +392,7 @@ fn assignment(ch: Node, src: &[u8]) -> (String, Word) {
 
 fn collect(
     p: &mut Parser,
-    src: &[u8],
+    (src, code): (&[u8], &[u8]), // text as written, and as parsed (`mask_zsh`)
     lines: &Lines,
     tree: &Tree,
     base_scopes: &[u32],
@@ -499,8 +576,8 @@ fn collect(
             break;
         }
         st.nested += 1;
-        match parse(p, src, &[r], BUDGET) {
-            Some(t) => collect(p, src, lines, &t, &sc, true, st),
+        match parse(p, code, &[r], BUDGET) {
+            Some(t) => collect(p, (src, code), lines, &t, &sc, true, st),
             None => st.cancelled = true,
         }
     }
@@ -573,6 +650,30 @@ mod tests {
         assert_eq!(o.2[0].op, "-f");
         assert_eq!(o.2[0].target.display(), ".git/HEAD");
         assert_eq!(o.3, ParseQuality::default());
+    }
+
+    #[test]
+    fn zsh_expansions_do_not_swallow_the_file() {
+        let t = concat!(
+            "export ZSH=\"${${(%):-%x}:a:h}\"\n",
+            "git log\n",
+            "read -r x < \"$gitdir/HEAD\"\n",
+            "a=(\"${(@f)$(git branch)}\")\n",
+            "b=\"${a[(r)* ${(b)ref}]%% *}\"\n",
+            "git gc\n",
+        );
+        let o = run(t);
+        let n = names(&o);
+        for want in ["git log", "git branch", "git gc"] {
+            assert!(n.contains(&want.to_string()), "{want} in {n:?}");
+        }
+        assert_eq!(o.1[0].target.raw, "\"$gitdir/HEAD\"");
+        // the text shown is the text written, and it stays unknown
+        let zsh = &o.0[0].env[0].1;
+        assert_eq!(zsh.raw, "\"${${(%):-%x}:a:h}\"");
+        assert_eq!(zsh.text, None);
+        assert_eq!(mask_zsh(b"echo ${a} \\${(x)} ${b:-$(git x)}"), None);
+        assert_eq!(mask_zsh(b"${(f)$(x)}"), Some(b"ZZZZZ$(x)Z".to_vec()));
     }
 
     #[test]

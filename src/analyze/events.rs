@@ -456,6 +456,29 @@ fn git_event(g: &GitCall, dir: &Cwd, st: &State) -> Option<Event> {
                 },
             }
         }
+        // A clone inside the work tree: commands there run in the submodule.
+        "submodule" => {
+            let pos = g.positionals(&["-b", "--branch", "--name", "--reference", "--depth"]);
+            if !pos.first().is_some_and(|w| w.is("add")) {
+                return None;
+            }
+            let url = shown(pos.get(1)?);
+            let repo = match pos.get(2) {
+                Some(d) => dir.join(d),
+                None if url.contains('$') => return None,
+                None => {
+                    let base = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
+                    dir.join_str(base.trim_end_matches(".git"))
+                }
+            };
+            Event::Clone {
+                url: Some(url),
+                repo,
+                bare: false,
+                mirror: false,
+                pins: Pins::default(),
+            }
+        }
         "remote" => {
             let pos = g.positionals(&["-t", "-m"]);
             if !pos.first().is_some_and(|w| w.is("add")) {

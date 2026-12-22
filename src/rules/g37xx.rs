@@ -83,12 +83,13 @@ fn url_variable(u: &str) -> bool {
     let end = name
         .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .unwrap_or(name.len());
-    // `$REPO_DIR/x` is a path, whatever the variable is called
-    !u.contains('/')
-        && ["dir", "path"].iter().all(|w| !name[..end].contains(w))
+    let name = &name[..end];
+    // `$SERVER_URL/x` is a URL; `$REPO/x` may be a path, `$REPO_DIR` is one
+    (!u.contains('/') || ["url", "uri"].iter().any(|w| name.contains(w)))
+        && ["dir", "path"].iter().all(|w| !name.contains(w))
         && ["url", "uri", "remote", "repo"]
             .iter()
-            .any(|w| name[..end].contains(w))
+            .any(|w| name.contains(w))
 }
 
 /// What the unit says about a remote.
@@ -99,7 +100,7 @@ enum Remote {
     Elsewhere(u8),
 }
 
-fn resolve(remote: &str, at: &Cwd, client: usize, repos: &[Repo]) -> Remote {
+fn resolve(remote: &str, at: &Cwd, client: usize, repos: &[Repo], helper: bool) -> Remote {
     if is_url(remote) {
         return Remote::Elsewhere(0);
     }
@@ -125,8 +126,10 @@ fn resolve(remote: &str, at: &Cwd, client: usize, repos: &[Repo]) -> Remote {
         };
     }
     // A name or variable the unit does not explain, next to a server repo made
-    // in the same unit (test suites): most likely that one.
-    if repos.iter().any(|r| r.init_bare) {
+    // in the same unit or by a sourced helper (test suites): most likely that
+    // one. The client itself can be bare too and explains nothing.
+    let served = |(i, r): (usize, &Repo)| i != client && r.init_bare;
+    if helper || repos.iter().enumerate().any(served) {
         return Remote::Ours;
     }
     Remote::Elsewhere(u8::from(!url_variable(remote)))
@@ -220,6 +223,19 @@ fn network(e: &EventAt, g: &GitCall, direction: Direction) -> Option<String> {
     }
 }
 
+/// Repository `--git-dir` names: `$DIR/.git` after `git init "$DIR"`.
+fn by_git_dir(repos: &[Repo], git_dir: &str, at: &Cwd) -> Option<usize> {
+    let raw = norm_dynamic(as_path(git_dir));
+    let top = match raw.as_str() {
+        ".git" => ".",
+        r => r.strip_suffix("/.git").unwrap_or(r),
+    };
+    repos.iter().rposition(|r| {
+        r.raw.as_deref() == Some(top)
+            || (!top.contains('$') && at.join_str(top).same(&r.dir) == Some(true))
+    })
+}
+
 fn init_dir(g: Option<&GitCall>) -> Option<String> {
     let g = g?;
     let pos = g.positionals(&[
@@ -241,6 +257,7 @@ fn check(rule: &NetRule, file: &FileCtx<'_>, u: &UnitCtx<'_>, sink: &mut Sink) {
         .iter()
         .any(|e| matches!(&e.event, Event::Init { pins, .. } if pins.object_format.is_none()))
         || pinned_by_file(file)
+        || u.sourced.get().object_format
     {
         return;
     }
@@ -279,7 +296,9 @@ fn check(rule: &NetRule, file: &FileCtx<'_>, u: &UnitCtx<'_>, sink: &mut Sink) {
             Event::Clone { repo, .. } => {
                 let raw = g.and_then(|g| {
                     let pos = g.positionals(&["-b", "--branch", "--depth", "-o", "-c"]);
-                    pos.get(1).map(|w| norm_dynamic(as_path(w.display())))
+                    // `submodule add <url> <path>` has one word more
+                    let at = 1 + usize::from(g.sub_text() == Some("submodule"));
+                    pos.get(at).map(|w| norm_dynamic(as_path(w.display())))
                 });
                 repos.push(Repo {
                     dir: repo.clone(),
@@ -293,7 +312,18 @@ fn check(rule: &NetRule, file: &FileCtx<'_>, u: &UnitCtx<'_>, sink: &mut Sink) {
             }
             _ => {}
         }
-        let here = seq::repo_of(&repos, |r| &r.dir, &e.cwd);
+        let here = match g.and_then(|g| g.globals.git_dir.as_ref()) {
+            Some(d) => by_git_dir(&repos, d.display(), &e.cwd).map(|i| (i, false)),
+            // `git init "$d"` … `git -C "$d" fetch`: the same words
+            None => g
+                .and_then(|g| match g.globals.dirs.as_slice() {
+                    [d] if d.text.is_none() => Some(norm_dynamic(d.display())),
+                    _ => None,
+                })
+                .and_then(|d| repos.iter().rposition(|r| r.raw.as_ref() == Some(&d)))
+                .map(|i| (i, false))
+                .or_else(|| seq::repo_of(&repos, |r| &r.dir, &e.cwd)),
+        };
         if let Some((name, url)) = configured(e, g) {
             remotes.push((here.map(|(i, _)| i), name, url));
         }
@@ -301,7 +331,7 @@ fn check(rule: &NetRule, file: &FileCtx<'_>, u: &UnitCtx<'_>, sink: &mut Sink) {
             continue;
         };
         let repo = &repos[i];
-        if !repo.unpinned || g.globals.git_dir.is_some() || g.env_value("GIT_DIR").is_some() {
+        if !repo.unpinned || g.env_value("GIT_DIR").is_some() {
             continue;
         }
         let Some(word) = network(e, g, rule.direction) else {
@@ -312,7 +342,8 @@ fn check(rule: &NetRule, file: &FileCtx<'_>, u: &UnitCtx<'_>, sink: &mut Sink) {
             .rev()
             .find(|(r, n, _)| *n == word && *r == Some(i))
             .map_or(word.as_str(), |(_, _, u)| u.as_str());
-        let Remote::Elsewhere(minus) = resolve(url, &e.cwd, i, &repos) else {
+        let Remote::Elsewhere(minus) = resolve(url, &e.cwd, i, &repos, u.sourced.get().makes_bare)
+        else {
             continue;
         };
         let minus = minus
@@ -403,6 +434,18 @@ pub(super) static G3701: NetRule = NetRule {
         ],
         premise: Premise::Script,
         examples: &[
+            Example::fires(
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  a:\n    steps:\n      - run: |\n          git init --bare .\n          git remote add origin \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\"\n          git fetch -- origin \"$GITHUB_REF\"\n",
+            ),
+            Example::fires(
+                "install.sh",
+                "git init \"${DIR}\"\ngit --git-dir=\"${DIR}/.git\" remote add origin \"$(source_url)\"\ngit --git-dir=\"$DIR\"/.git --work-tree=\"$DIR\" fetch origin tag v1 --depth=1\n",
+            ),
+            Example::silent(
+                "a.sh",
+                "git init lib\ngit init app\ncd app\ngit submodule add ../lib sub\ncd sub\ngit fetch\n",
+            ),
             Example::fires(
                 "ci.sh",
                 "git init src && cd src && git remote add origin \"$URL\" && git fetch --depth 1 origin \"$SHA\"\n",
