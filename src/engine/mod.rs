@@ -81,8 +81,12 @@ pub struct ScanReport {
     pub suppressed: Suppressed,
     /// Findings under `min_confidence` (not shown).
     pub below_confidence: usize,
-    /// Rules that ran (enabled by policy).
+    /// Rules that ran (enabled by policy), and rules the config turned off.
     pub rules_run: usize,
+    pub rules_off: usize,
+    /// Scanned files the parser could not read completely (YAML fallback or
+    /// limits; each has a diagnostic).
+    pub partly_parsed: usize,
 }
 
 /// A diagnostic attached to a file.
@@ -122,6 +126,7 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
     let mut report = ScanReport {
         tree_facts: found.tree_facts,
         rules_run: rules.len(),
+        rules_off: all_rules.len() - rules.len(),
         ..ScanReport::default()
     };
     for (skip, n) in &found.skipped {
@@ -155,6 +160,7 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
                         report.git_calls_degraded += stats.degraded;
                         report.git_calls_dynamic += stats.dynamic;
                         report.events += stats.events;
+                        report.partly_parsed += usize::from(!ex.diags.is_empty());
                         for d in ex.diags.into_iter().chain(stats.diags) {
                             report.diagnostics.push(FileDiag {
                                 path: cand.rel.clone(),
@@ -169,11 +175,14 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
                     }
                 }
             }
-            Outcome::Panicked(msg) => report.diagnostics.push(FileDiag {
-                path: cand.rel.clone(),
-                code: "internal",
-                message: format!("internal error, file skipped: {msg}"),
-            }),
+            Outcome::Panicked(msg) => {
+                *report.skipped.entry("internal-error").or_default() += 1;
+                report.diagnostics.push(FileDiag {
+                    path: cand.rel.clone(),
+                    code: "internal",
+                    message: format!("internal error, file skipped: {msg}"),
+                });
+            }
         }
     }
     // Candidates are path-sorted and each file's findings are sorted: the
@@ -367,6 +376,7 @@ mod tests {
             (1, 1),
             "fallback is degraded"
         );
+        assert_eq!(r.partly_parsed, 1);
     }
 }
 
@@ -388,6 +398,8 @@ mod policy_tests {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        change: crate::rules::change::SHA256,
+        explain: "test",
         fixes: &[
             FixTemplate {
                 id: "flag",
@@ -513,7 +525,7 @@ mod policy_tests {
         let dir = fixture();
         let r = run(&dir, "[rules]\nG3998 = \"off\"\n", None);
         assert!(r.findings.is_empty());
-        assert_eq!(r.rules_run, 0);
+        assert_eq!((r.rules_run, r.rules_off), (0, 1));
         let r = run(
             &dir,
             "[rules]\ntest-init = { severity = \"note\" }\n",
@@ -522,6 +534,24 @@ mod policy_tests {
         assert!(r.findings.iter().all(|f| f.severity == Severity::Note));
         assert_eq!(r.findings[0].fix.unwrap().id, "flag");
         assert!(!FailOn::Error.fails(r.findings[0].severity));
+    }
+
+    #[test]
+    fn crashed_file_is_counted_as_not_scanned() {
+        struct Crash;
+        impl Rule for Crash {
+            fn meta(&self) -> &'static RuleMeta {
+                &INIT
+            }
+            fn check_file(&self, _f: &FileCtx<'_>, _s: &mut Sink) {
+                panic!("boom");
+            }
+        }
+        let dir = tree(&[("a.sh", "git init\n")]);
+        let r = scan_with(&ScanOptions::new(dir.path()), &[&Crash]).unwrap();
+        assert_eq!((r.files_scanned, r.skipped["internal-error"]), (0, 1));
+        assert_eq!(r.diagnostics[0].code, "internal");
+        assert!(crate::report::human::footer(&r).contains("not scanned: internal-error 1\n"));
     }
 
     #[test]

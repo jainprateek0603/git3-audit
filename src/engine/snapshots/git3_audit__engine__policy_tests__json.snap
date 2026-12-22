@@ -25,7 +25,9 @@ expression: "crate::report::json::render(&r)"
     },
     "below_confidence": 0,
     "rules_run": 1,
+    "rules_off": 0,
     "files_scanned": 3,
+    "partly_parsed": 0,
     "by_kind": {
       "github-workflow": 1,
       "shell": 2

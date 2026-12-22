@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use super::{
     ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Premise, PremiseStatus, Rule,
-    RuleMeta, Severity, Sink, UnitCtx,
+    RuleMeta, Severity, Sink, UnitCtx, change,
 };
 use crate::analyze::{CommandCall, code_literals, program};
 use crate::classify::{CodeLang, FileKind};
@@ -352,6 +352,9 @@ pub(super) static G3201: LiteralRule = LiteralRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Warning,
         confidence: Confidence::High,
+        change: change::SHA256,
+        explain: "SHA-256 object IDs have 64 hex digits, so a pattern for exactly 40 rejects them. This matters where IDs from new repositories reach the pattern; a check of IDs from a SHA-1-only service is safe to ignore.\n\n\
+                  In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns.",
         fixes: &[
             fix(
                 "ere",
@@ -435,6 +438,9 @@ pub(super) static G3202: LiteralRule = LiteralRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Warning,
         confidence: Confidence::High,
+        change: change::SHA256,
+        explain: "SHA-256 object IDs have 64 hex digits, so a pattern for an abbreviated or full ID that stops at 40 rejects full IDs, or cuts them when it is not anchored.\n\n\
+                  In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns.",
         fixes: &[fix(
             "max-64",
             "raise the upper bound to 64: `[0-9a-f]{7,64}`",
@@ -549,6 +555,9 @@ pub(super) static G3203: LiteralRule = LiteralRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        change: change::SHA256,
+        explain: "The null object ID, the empty tree and the empty blob have other values in SHA-256 repositories, so comparisons with the SHA-1 values never match, and commands given them fail.\n\n\
+                  The severity is `error` in hooks, CI files, Dockerfiles and shell, and `warning` elsewhere. 40 zeros in a file that never mentions git lower the confidence.",
         fixes: &[
             fix(
                 "null-oid",

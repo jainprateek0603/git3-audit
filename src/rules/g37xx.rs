@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use super::{
     ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Premise, PremiseStatus, Rule,
-    RuleMeta, Severity, Sink, UnitCtx,
+    RuleMeta, Severity, Sink, UnitCtx, change,
     seq::{self, local_path, scp_like},
 };
 use crate::analyze::{Cwd, Event, EventAt, GitCall, program};
@@ -382,6 +382,9 @@ pub(super) static G3701: NetRule = NetRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        change: change::SHA256,
+        explain: "`git init` creates a SHA-256 repository, and fetching from a SHA-1 remote stops with `fatal: mismatched algorithms: client sha256; server sha1`. Most existing repositories are SHA-1. `git clone` is safe, because it adopts the format of the remote.\n\n\
+                  Remotes created in the same script or job are not reported. The confidence is medium when the remote is not clearly a URL. There is one finding per `git init`.",
         fixes: &[
             FixTemplate {
                 id: "clone",
@@ -462,6 +465,9 @@ pub(super) static G3702: NetRule = NetRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        change: change::SHA256,
+        explain: "`git init` creates a SHA-256 repository, and pushing to a SHA-1 remote stops with `fatal: the receiving end does not support this repository's hash algorithm`. Scripts that deploy to a pages branch from a fresh repository are the usual case.\n\n\
+                  Remotes created in the same script or job are not reported. The confidence is medium when the remote is not clearly a URL. There is one finding per `git init`.",
         fixes: &[
             PIN_FLAG,
             PIN,

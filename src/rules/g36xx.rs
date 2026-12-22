@@ -8,7 +8,7 @@
 
 use super::{
     ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Out, Premise, PremiseStatus, Rule,
-    RuleMeta, Severity, Sink, UnitCtx,
+    RuleMeta, Severity, Sink, UnitCtx, change,
 };
 use crate::analyze::{ConfigScope, Cwd, Event, GitCall};
 
@@ -213,6 +213,9 @@ pub(super) static G3601: BareRule = BareRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        change: change::BARE,
+        explain: "`safe.bareRepository` changes its default from `all` to `explicit`: Git refuses to use a bare repository that it only found through the current directory or `-C`, with `fatal: cannot use bare repository`.\n\n\
+                  The confidence is high for bare repositories created in the same script or job, and medium when only a name ending in `.git` suggests one. Hooks are not reported, because Git sets `GIT_DIR` for them.",
         fixes: &[
             fix(
                 "git-dir",

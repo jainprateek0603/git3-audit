@@ -9,6 +9,7 @@ Plan and architecture for a Rust CLI that finds code broken by Git 3.0 before it
 | [03-plan.md](03-plan.md) | Strategy and positioning, release scope, dated milestones M0–M7, definition of done, cut list, metrics, decision log, launch plan |
 | [04-architecture.md](04-architecture.md) | System design: pipeline, facts model, execution units, rule API, version-aware fixes, suppression, SARIF/GitHub output, simulate and faithful mode, Action, verification architecture, security controls, ADRs |
 | [05-rules.md](05-rules.md) | Rule catalog: 20 rules for v0.1, 5 more + 1 advisory for v0.2, watchlist, deliberate non-rules |
+| [rules/](rules/README.md) | One page per implemented rule, generated from the rule metadata by `cargo xtask docs-gen` |
 | [spikes/01-tree-sitter-bash.md](spikes/01-tree-sitter-bash.md) | Spike 1 result: tree-sitter-bash adopted; corpus error rates, perf, design rules for `analyze` |
 | [spikes/02-saphyr-yaml.md](spikes/02-saphyr-yaml.md) | Spike 2 result: saphyr-parser adopted; verified span maps for every scalar style, strict-YAML fallback |
 | [upstream/actions-checkout-issue.md](upstream/actions-checkout-issue.md) | Draft upstream issue (not filed) |

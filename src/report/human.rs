@@ -9,7 +9,6 @@ use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
 
 use crate::ScanReport;
 use crate::rules::{Finding, Severity};
-use crate::version::GitVersion;
 
 /// Print to stdout; colour follows `NO_COLOR`, `CLICOLOR_FORCE` and TTY
 /// detection (anstream).
@@ -65,18 +64,21 @@ fn finding(f: &Finding) -> Vec<Group<'_>> {
         .primary_title(f.message.as_str())
         .id(f.code)
         .element(snippet);
+    let mut also = f.also.as_slice();
     if let Some(fix) = &f.fix {
+        group =
+            group.element(Level::HELP.message(format!("fix ({}): {}", fix.works_on(), fix.text)));
+    } else if let Some((fix, rest)) = also.split_first() {
+        also = rest;
         group = group.element(Level::HELP.message(format!(
-            "fix (Git {}+): {}",
-            short(fix.min_git),
+            "fix (needs {}, above min_git_version): {}",
+            fix.works_on(),
             fix.text
         )));
-    } else if let Some(fix) = f.also.first() {
-        group = group.element(Level::HELP.message(format!(
-            "fix (needs Git {}+, above min_git_version): {}",
-            short(fix.min_git),
-            fix.text
-        )));
+    }
+    if !also.is_empty() {
+        let list = join(also.iter().map(|x| format!("{} ({})", x.id, x.works_on())));
+        group = group.element(Level::HELP.message(format!("other fixes: {list}")));
     }
     for r in &f.related {
         group = group.element(Level::NOTE.message(format!(
@@ -92,14 +94,6 @@ fn finding(f: &Finding) -> Vec<Group<'_>> {
         f.code
     )));
     vec![group]
-}
-
-fn short(v: GitVersion) -> String {
-    if v.patch == 0 {
-        format!("{}.{}", v.major, v.minor)
-    } else {
-        v.to_string()
-    }
 }
 
 /// Counts and coverage.
@@ -135,8 +129,12 @@ pub fn footer(report: &ScanReport) -> String {
             report.below_confidence
         );
     }
-    if report.files_scanned == 0 && report.skipped.is_empty() {
-        return out;
+    if report.rules_off > 0 {
+        let _ = writeln!(
+            out,
+            "rules: {} run, {} off in the config",
+            report.rules_run, report.rules_off
+        );
     }
     let kinds = join(report.by_kind.iter().map(|(k, n)| format!("{k} {n}")));
     let files = if report.files_scanned == 1 {
@@ -163,11 +161,30 @@ pub fn footer(report: &ScanReport) -> String {
         let skipped = join(report.skipped.iter().map(|(k, n)| format!("{k} {n}")));
         let _ = writeln!(out, "not scanned: {skipped}");
     }
+    if let Some(n) = report.by_kind.get("makefile") {
+        let _ = writeln!(
+            out,
+            "partly scanned: makefile {n} (recipes are not analysed yet, only object IDs)"
+        );
+    }
+    if report.partly_parsed > 0 {
+        let _ = writeln!(
+            out,
+            "not fully parsed: {} (see the notes on stderr)",
+            report.partly_parsed
+        );
+    }
     if report.lossy > 0 {
         let _ = writeln!(
             out,
             "{} file(s) not valid UTF-8: columns may be approximate",
             report.lossy
+        );
+    }
+    if n == 0 {
+        // V20: a clean static scan must not read as "ready".
+        out.push_str(
+            "0 findings does not mean ready for Git 3.0: only known patterns in the files above are checked, so also run your tests with Git 3.0 defaults\n",
         );
     }
     out

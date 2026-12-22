@@ -8,7 +8,8 @@ error[G3998]: `git init` without an object format
 7 |           git init site
   |           ^^^^^^^^^^^^^ test: git init
   |
-  = help: fix (Git 1.0+): use `git -c init.defaultObjectFormat=sha1 init`
+  = help: fix (any Git): use `git -c init.defaultObjectFormat=sha1 init`
+  = help: other fixes: flag (Git 2.27+)
   = note: confidence high, change enforced; see `git3-audit explain G3998`; to ignore: `# git3-audit: ignore[G3998] <reason>`
 
 error[G3998]: `git init` without an object format
@@ -17,7 +18,8 @@ error[G3998]: `git init` without an object format
 1 | git init
   | ^^^^^^^^ test: git init
   |
-  = help: fix (Git 1.0+): use `git -c init.defaultObjectFormat=sha1 init`
+  = help: fix (any Git): use `git -c init.defaultObjectFormat=sha1 init`
+  = help: other fixes: flag (Git 2.27+)
   = note: confidence high, change enforced; see `git3-audit explain G3998`; to ignore: `# git3-audit: ignore[G3998] <reason>`
 
 error[G3998]: `git init` without an object format
@@ -26,7 +28,8 @@ error[G3998]: `git init` without an object format
 5 | git init three
   | ^^^^^^^^^^^^^^ test: git init
   |
-  = help: fix (Git 1.0+): use `git -c init.defaultObjectFormat=sha1 init`
+  = help: fix (any Git): use `git -c init.defaultObjectFormat=sha1 init`
+  = help: other fixes: flag (Git 2.27+)
   = note: confidence high, change enforced; see `git3-audit explain G3998`; to ignore: `# git3-audit: ignore[G3998] <reason>`
 
 3 findings (3 errors)

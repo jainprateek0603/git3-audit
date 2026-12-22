@@ -30,8 +30,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "findings", "by_severity", "suppressed", "below_confidence", "rules_run",
-        "files_scanned", "by_kind", "skipped", "no_git_reference", "lossy_utf8",
+        "findings", "by_severity", "suppressed", "below_confidence", "rules_run", "rules_off",
+        "files_scanned", "partly_parsed", "by_kind", "skipped", "no_git_reference", "lossy_utf8",
         "git_calls", "git_calls_degraded", "git_calls_dynamic"
       ],
       "properties": {
@@ -57,7 +57,9 @@
         },
         "below_confidence": { "type": "integer" },
         "rules_run": { "type": "integer" },
+        "rules_off": { "type": "integer", "description": "turned off in the config" },
         "files_scanned": { "type": "integer" },
+        "partly_parsed": { "type": "integer", "description": "scanned files the parser could not read completely; see diagnostics" },
         "by_kind": { "type": "object", "additionalProperties": { "type": "integer" } },
         "skipped": { "type": "object", "additionalProperties": { "type": "integer" } },
         "no_git_reference": { "type": "integer" },

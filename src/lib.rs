@@ -30,8 +30,8 @@ use report::{Format, Sink};
 pub fn run(cli: Cli) -> Result<Exit, Error> {
     match cli.command {
         Command::Scan(args) => run_scan(args),
-        Command::Rules => not_implemented("rules"),
-        Command::Explain { id } => not_implemented(&format!("explain {id}")),
+        Command::Rules => print_stdout(&rules::doc::list(rules::RULES)),
+        Command::Explain { id } => explain(&id),
         Command::Baseline => not_implemented("baseline"),
         Command::Simulate { .. } => not_implemented("simulate"),
     }
@@ -91,13 +91,7 @@ fn write_sink(sink: &Sink, report: &ScanReport) -> Result<(), Error> {
         (None, Format::Human) => {
             report::human::print(report).map_err(io(std::path::Path::new("<stdout>")))
         }
-        (None, Format::Json) => {
-            use std::io::Write as _;
-            let mut out = std::io::stdout().lock();
-            out.write_all(report::json::render(report).as_bytes())
-                .and_then(|()| out.flush())
-                .map_err(io(std::path::Path::new("<stdout>")))
-        }
+        (None, Format::Json) => print_stdout(&report::json::render(report)).map(drop),
         (Some(p), f) => {
             let text = match f {
                 Format::Human => report::human::render(report, false),
@@ -106,6 +100,27 @@ fn write_sink(sink: &Sink, report: &ScanReport) -> Result<(), Error> {
             std::fs::write(p, text).map_err(io(p))
         }
     }
+}
+
+fn explain(id: &str) -> Result<Exit, Error> {
+    let rule = rules::find(rules::RULES, id).ok_or_else(|| {
+        Error::Usage(format!(
+            "unknown rule {id:?}; `git3-audit rules` lists all codes and names"
+        ))
+    })?;
+    print_stdout(&rules::doc::page(rule.meta()))
+}
+
+fn print_stdout(text: &str) -> Result<Exit, Error> {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|source| Error::Io {
+            path: "<stdout>".into(),
+            source,
+        })?;
+    Ok(Exit::Clean)
 }
 
 fn not_implemented(what: &str) -> Result<Exit, Error> {

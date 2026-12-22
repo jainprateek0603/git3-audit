@@ -101,11 +101,12 @@ pub fn classify(path: &str, head: &[u8]) -> Option<FileKind> {
         return Some(FileKind::GenericYaml);
     }
 
-    // --- containers and make
+    // --- containers and make. `Dockerfile.dev` is a Dockerfile, but
+    // `dockerfile.rs` and `containerfile_test.go` are source code.
+    let source_code = code_lang(ext).is_some() || script_kind(ext).is_some();
     if name == "dockerfile"
-        || name.starts_with("dockerfile.")
         || name.ends_with(".dockerfile")
-        || name.starts_with("containerfile")
+        || (!source_code && (name.starts_with("dockerfile.") || name.starts_with("containerfile")))
     {
         return Some(FileKind::Dockerfile);
     }
@@ -123,12 +124,8 @@ pub fn classify(path: &str, head: &[u8]) -> Option<FileKind> {
     }
 
     // --- shell by extension or well-known name
-    match ext {
-        "sh" | "bash" | "ksh" | "bats" => return Some(FileKind::Shell { zsh: false }),
-        "zsh" => return Some(FileKind::Shell { zsh: true }),
-        "ps1" | "psm1" => return Some(FileKind::Pwsh),
-        "cmd" | "bat" => return Some(FileKind::Cmd),
-        _ => {}
+    if let Some(kind) = script_kind(ext) {
+        return Some(kind);
     }
     if name == ".envrc" {
         return Some(FileKind::Shell { zsh: false });
@@ -147,7 +144,26 @@ pub fn classify(path: &str, head: &[u8]) -> Option<FileKind> {
     if name == "jenkinsfile" || name.starts_with("jenkinsfile.") {
         return Some(FileKind::Code(CodeLang::Groovy));
     }
-    let lang = match ext {
+    if matches!(ext, "md" | "markdown" | "rst" | "adoc" | "txt") {
+        return Some(FileKind::Docs);
+    }
+    code_lang(ext).map(FileKind::Code)
+}
+
+/// Shell-like scripts by (lower-case) extension.
+fn script_kind(ext: &str) -> Option<FileKind> {
+    Some(match ext {
+        "sh" | "bash" | "ksh" | "bats" => FileKind::Shell { zsh: false },
+        "zsh" => FileKind::Shell { zsh: true },
+        "ps1" | "psm1" => FileKind::Pwsh,
+        "cmd" | "bat" => FileKind::Cmd,
+        _ => return None,
+    })
+}
+
+/// Source languages by (lower-case) extension.
+fn code_lang(ext: &str) -> Option<CodeLang> {
+    Some(match ext {
         "py" => CodeLang::Python,
         "js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => CodeLang::JavaScript,
         "go" => CodeLang::Go,
@@ -161,10 +177,8 @@ pub fn classify(path: &str, head: &[u8]) -> Option<FileKind> {
         "sql" => CodeLang::Sql,
         "prisma" => CodeLang::Prisma,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" => CodeLang::C,
-        "md" | "markdown" | "rst" | "adoc" | "txt" => return Some(FileKind::Docs),
         _ => return None,
-    };
-    Some(FileKind::Code(lang))
+    })
 }
 
 fn ci_provider(lower: &str, name: &str, dir: &str) -> Option<CiProvider> {
@@ -285,8 +299,22 @@ mod tests {
             "app.Dockerfile",
             "x.dockerfile",
             "Containerfile",
+            "Containerfile.dev",
+            "dockerfile.alpine",
+            "Dockerfile.node18",
+            "docker/Dockerfile.ubuntu-22.04",
         ] {
             assert_eq!(k(p), Some(K::Dockerfile), "{p}");
+        }
+        for (p, kind) in [
+            ("src/extract/dockerfile.rs", K::Code(CodeLang::Rust)),
+            ("dockerfile.py", K::Code(CodeLang::Python)),
+            ("lib/Dockerfile.ts", K::Code(CodeLang::JavaScript)),
+            ("containerfile_test.go", K::Code(CodeLang::Go)),
+            ("dockerfile.sh", K::Shell { zsh: false }),
+            ("dockerfile.yml", K::GenericYaml),
+        ] {
+            assert_eq!(k(p), Some(kind), "{p}");
         }
         for p in ["Makefile", "makefile", "GNUmakefile", "rules.mk"] {
             assert_eq!(k(p), Some(K::Makefile), "{p}");

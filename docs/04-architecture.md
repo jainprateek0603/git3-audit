@@ -158,7 +158,7 @@ flowchart TD
 | `GitlabCi` | `.gitlab-ci.yml`, `*.gitlab-ci.yml` |
 | `CiYaml(provider)` | `.circleci/config.yml`, `azure-pipelines*.yml`, `bitbucket-pipelines.yml`, `.travis.yml`, `.drone.yml`, `.woodpecker*`, `.buildkite/*.yml` |
 | `GenericYaml` | other `*.yml`/`*.yaml`. Only keys `run`, `script`, `before_script`, `after_script`, `command(s)`, `entrypoint`, `shell` are treated as shell |
-| `Dockerfile` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `*.dockerfile`, `Containerfile*` |
+| `Dockerfile` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `*.dockerfile`, `Containerfile*`; not when the extension is a script or source language (`dockerfile.rs`) |
 | `Makefile` | `Makefile`, `makefile`, `GNUmakefile`, `*.mk` |
 | `Shell` | `*.sh`, `*.bash`, `*.ksh`, `*.zsh` (parsed as bash, confidence −1), `*.bats`, `.envrc`; hook names under `.githooks/`, `.husky/` (husky hooks have **no shebang**), `hooks/`; shebang sh/bash/dash/ksh/zsh |
 | `Pwsh` / `Cmd` | `*.ps1`, `*.psm1` / `*.cmd`, `*.bat` (git-call detection only) |
@@ -288,7 +288,7 @@ pub trait Rule: Send + Sync {
 }
 pub struct RuleMeta {
     code: &'static str, slug: &'static str, title: &'static str, category: Category,
-    change: ChangeRef,            // BreakingChanges item + anchor URL
+    change: ChangeRef,            // what 3.0 does + BreakingChanges section URL (no per-item anchors)
     status: PremiseStatus,        // Enforced | Announced | Proposed | AlreadyBroken{since:"2.51"}
     severity: Severity,           // Error | Warning | Note       (impact if true)
     confidence: Confidence,       // High | Medium | Low          (probability true) — ADR-10
@@ -311,6 +311,7 @@ pub struct RuleMeta {
   - ≥ 3 positive and ≥ 3 negative examples;
   - a premise present or justified;
   - every fix carries `min_git`.
+- **As built (2026-12-22):** `category` follows from the code; `explain_md` is `explain`; `kinds`, `anchors`, `targets` and `default_enabled` wait for a rule that needs them. `rules`, `explain` and `docs/rules/` (`cargo xtask docs-gen`) are rendered from the metadata by `rules/doc.rs`.
 - **Confidence adjustments are mechanical.** Base comes from metadata. Subtract one step each for `Degraded` facts, `lossy` or `approx` spans, dynamic words in decisive positions, and "maybe-same-dir" sequence matches. Then filter by `--min-confidence` (default `medium`).
 
 ### 6.5 Fix model: version-aware (V16, ADR-11)

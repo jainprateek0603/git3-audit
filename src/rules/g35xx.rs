@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use super::{
     ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Premise, PremiseStatus, Rule,
-    RuleMeta, Severity, Sink, UnitCtx,
+    RuleMeta, Severity, Sink, UnitCtx, change,
 };
 use crate::analyze::{CommandCall, Cwd, Event, GitCall, Word, program};
 use crate::classify::FileKind;
@@ -589,6 +589,9 @@ pub(super) static G3501: BuildRule = BuildRule {
         status: PremiseStatus::AlreadyBroken { since: "2.55" },
         severity: Severity::Error,
         confidence: Confidence::Medium,
+        change: change::RUST,
+        explain: "Git's Makefile and Meson builds need a Rust toolchain by default since 2.55. The opt-outs, `NO_RUST` and `-Drust=disabled`, go away in Git 3.0.\n\n\
+                  The severity is `error` for Git 2.55 and later and for unknown versions, and `warning` for older versions and builds that opt out. GitHub workflow jobs without a `container:` are not reported, because the hosted runners ship Rust.",
         fixes: &[
             fix(
                 "apt",

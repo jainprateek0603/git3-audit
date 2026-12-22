@@ -2,10 +2,14 @@
 
 use std::process::ExitCode;
 
+mod docs_gen;
 mod premise;
 
 const TASKS: &[(&str, &str)] = &[
-    ("docs-gen", "generate rule docs from rule metadata"),
+    (
+        "docs-gen",
+        "write docs/rules from rule metadata (--check: only compare)",
+    ),
     ("premise", "run premise and fix scripts against real Git"),
     (
         "drift",
@@ -22,6 +26,7 @@ fn main() -> ExitCode {
             usage();
             ExitCode::SUCCESS
         }
+        Some("docs-gen") => docs_gen::run(&args[1..]),
         Some("premise") => premise::run(&args[1..]),
         Some(t) if TASKS.iter().any(|(name, _)| *name == t) => {
             eprintln!("xtask: `{t}` is not implemented yet");

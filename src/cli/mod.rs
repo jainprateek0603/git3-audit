@@ -21,11 +21,12 @@ pub struct Cli {
 pub enum Command {
     /// Scan a directory tree (default: current directory).
     Scan(ScanArgs),
-    /// List all rules.
+    /// List all rules with severity, confidence and status.
     Rules,
-    /// Explain one rule.
+    /// Explain one rule: why it breaks, fixes, examples, how to ignore it.
     Explain {
-        /// Rule code or slug, e.g. G3101.
+        /// Rule code or name, e.g. G3101 or refs-file-read.
+        #[arg(value_name = "RULE")]
         id: String,
     },
     /// Write a baseline of current findings.

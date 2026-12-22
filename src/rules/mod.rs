@@ -17,6 +17,7 @@ use crate::extract::Unit;
 use crate::source::{Pos, Source};
 use crate::version::GitVersion;
 
+pub mod doc;
 mod g31xx;
 mod g32xx;
 mod g33xx;
@@ -111,6 +112,90 @@ impl PremiseStatus {
     }
 }
 
+/// `enforced`, …, `broken since 2.51`.
+impl fmt::Display for PremiseStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PremiseStatus::AlreadyBroken { since } => write!(f, "broken since {since}"),
+            s => f.write_str(s.as_str()),
+        }
+    }
+}
+
+/// Rule family: the second digit of the code (`G3xyy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Category {
+    RefStorage,
+    ObjectIds,
+    DefaultBranch,
+    Removed,
+    Build,
+    BareRepos,
+    HashMismatch,
+    Ecosystem,
+}
+
+impl Category {
+    pub fn title(self) -> &'static str {
+        match self {
+            Category::RefStorage => "Ref storage",
+            Category::ObjectIds => "Object IDs",
+            Category::DefaultBranch => "Default branch",
+            Category::Removed => "Removed commands and features",
+            Category::Build => "Building Git",
+            Category::BareRepos => "Bare repositories",
+            Category::HashMismatch => "Hash mismatch with a remote",
+            Category::Ecosystem => "Ecosystem",
+        }
+    }
+}
+
+/// The upstream change a rule is about: an item of Git's BreakingChanges
+/// document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeRef {
+    /// What Git 3.0 does, as one sentence.
+    pub text: &'static str,
+    /// Section of BreakingChanges.adoc that lists it.
+    pub url: &'static str,
+}
+
+/// The changes (research §2). Anchors checked on 2026-12-22; the document
+/// has none per item.
+pub mod change {
+    use super::ChangeRef;
+
+    const CHANGES: &str = "https://git-scm.com/docs/BreakingChanges#_changes";
+    const REMOVALS: &str = "https://git-scm.com/docs/BreakingChanges#_removals";
+
+    const fn change(text: &'static str) -> ChangeRef {
+        ChangeRef { text, url: CHANGES }
+    }
+
+    const fn removal(text: &'static str) -> ChangeRef {
+        ChangeRef {
+            text,
+            url: REMOVALS,
+        }
+    }
+
+    pub const SHA256: ChangeRef = change("New repositories use SHA-256 object IDs.");
+    pub const REFTABLE: ChangeRef = change("New repositories store refs in the reftable format.");
+    pub const MAIN: ChangeRef = change("The first branch of a new repository is `main`.");
+    pub const BARE: ChangeRef = change("`safe.bareRepository` defaults to `explicit`.");
+    pub const RUST: ChangeRef = change("Building Git requires Rust.");
+    pub const WHATCHANGED: ChangeRef = removal("`git whatchanged` is removed.");
+    pub const PACK_REDUNDANT: ChangeRef = removal("`git pack-redundant` is removed.");
+    pub const NAME_REV_STDIN: ChangeRef = removal("`git name-rev --stdin` is removed.");
+    pub const GRAFTS: ChangeRef = removal("Grafts are removed.");
+    pub const REMOTE_DIRS: ChangeRef =
+        removal("Remotes in `.git/branches/` and `.git/remotes/` are no longer read.");
+    pub const COMMENT_CHAR: ChangeRef =
+        removal("`auto` is no longer a value of `core.commentChar` and `core.commentString`.");
+    pub const SYMLINK_REFS: ChangeRef =
+        removal("`core.preferSymlinkRefs` no longer has an effect.");
+}
+
 /// A fix suggestion that works from Git `min_git` on (arch §6.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixTemplate {
@@ -118,6 +203,20 @@ pub struct FixTemplate {
     pub text: &'static str,
     pub replacement: Option<&'static str>,
     pub min_git: GitVersion,
+}
+
+impl FixTemplate {
+    /// `any Git`, `Git 2.28+`.
+    pub fn works_on(&self) -> String {
+        let v = self.min_git;
+        if v == ALL_GIT {
+            "any Git".into()
+        } else if v.patch == 0 {
+            format!("Git {}.{}+", v.major, v.minor)
+        } else {
+            format!("Git {v}+")
+        }
+    }
 }
 
 /// `min_git` of a fix that works on every Git still in use.
@@ -168,11 +267,31 @@ pub struct RuleMeta {
     pub status: PremiseStatus,
     pub severity: Severity,
     pub confidence: Confidence,
+    pub change: ChangeRef,
+    /// Markdown for `explain` and the docs page: what breaks and why, and
+    /// what decides severity, confidence or silence. No headings; fixes,
+    /// examples and status are rendered from their own fields.
+    pub explain: &'static str,
     /// Best first; the engine picks the first that works on `min_git`.
     pub fixes: &'static [FixTemplate],
     pub premise: Premise,
     /// At least three that fire and three that do not.
     pub examples: &'static [Example],
+}
+
+impl RuleMeta {
+    pub fn category(&self) -> Category {
+        match self.code.as_bytes().get(2) {
+            Some(b'1') => Category::RefStorage,
+            Some(b'2') => Category::ObjectIds,
+            Some(b'3') => Category::DefaultBranch,
+            Some(b'4') => Category::Removed,
+            Some(b'5') => Category::Build,
+            Some(b'6') => Category::BareRepos,
+            Some(b'7') => Category::HashMismatch,
+            _ => Category::Ecosystem,
+        }
+    }
 }
 
 /// What a rule sees of one file.
@@ -411,6 +530,16 @@ mod tests {
                     .any(|f| f.code == m.code);
                 assert_eq!(hit, e.fires, "{}: {}: {}", m.code, e.path, e.text);
             }
+            assert!(
+                m.explain.len() > 60 && !m.explain.contains('#') && m.change.text.ends_with('.'),
+                "{}: explain or change text",
+                m.code
+            );
+            if let Premise::NotApplicable(why) = m.premise {
+                assert!(why.len() > 20, "{}: justify the n/a premise", m.code);
+                let na = premises.join(format!("{}.na", m.code));
+                assert!(na.is_file(), "{}", na.display());
+            }
             let script = premises.join(format!("{}.sh", m.code));
             assert_eq!(
                 script.is_file(),
@@ -426,6 +555,53 @@ mod tests {
                 m.code
             );
         }
+    }
+
+    /// A fix must not claim to work on a Git that lacks what it uses.
+    #[test]
+    fn fix_floors_match_the_feature_table() {
+        use crate::version::Feature::*;
+        let needles = [
+            ("replace --convert-graft-file", ReplaceConvertGraftFile),
+            ("branch --show-current", BranchShowCurrent),
+            ("init --object-format", InitObjectFormat),
+            ("init -b", InitInitialBranch),
+            ("--initial-branch", InitInitialBranch),
+            ("name-rev --annotate-stdin", NameRevAnnotateStdin),
+            ("ls-remote --show-object-format", LsRemoteShowObjectFormat),
+            ("rev-parse --show-object-format", RevParseShowObjectFormat),
+            ("--ref-format", InitRefFormat),
+            ("--ref-storage-format", RefStorageFormatFlag),
+        ];
+        let mut used = 0;
+        for r in RULES {
+            let m = r.meta();
+            let mut ids = HashSet::new();
+            for f in m.fixes {
+                assert!(ids.insert(f.id), "{}: duplicate fix {}", m.code, f.id);
+                for (n, feature) in needles {
+                    if f.text.contains(n) {
+                        used += 1;
+                        let min = feature.min_git();
+                        assert!(f.min_git >= min, "{} {}: {n} needs {min}", m.code, f.id);
+                    }
+                }
+            }
+        }
+        assert!(used >= 8, "needles no longer match the fix texts: {used}");
+    }
+
+    #[test]
+    fn fix_floor_text() {
+        let f = |min_git| FixTemplate {
+            id: "x",
+            text: "x",
+            replacement: None,
+            min_git,
+        };
+        assert_eq!(f(ALL_GIT).works_on(), "any Git");
+        assert_eq!(f(GitVersion::new(2, 28, 0)).works_on(), "Git 2.28+");
+        assert_eq!(f(GitVersion::new(2, 28, 1)).works_on(), "Git 2.28.1+");
     }
 
     #[test]

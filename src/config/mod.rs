@@ -383,6 +383,8 @@ pub(crate) mod tests {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        change: crate::rules::change::SHA256,
+        explain: "test",
         fixes: &[],
         premise: crate::rules::Premise::NotApplicable("test rule"),
         examples: &[],
