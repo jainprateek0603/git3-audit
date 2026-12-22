@@ -276,6 +276,7 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
   1. obtains Git source: `git clone …git/git(.git)` from GitHub or kernel.org, a download of `git-<ver>.tar.{gz,xz}` from kernel.org mirrors, or similar;
   2. builds it: `make … [install]`, `./configure`, `meson setup`/`ninja` in that tree;
   3. and shows **no Rust toolchain evidence** in the same stage or its `FROM` ancestry: `rustup`, `cargo`, `rustc`, distro package installs containing `rust`/`rustc`/`cargo`, or `FROM rust:*`.
+- **Silent:** GitHub workflows without a job `container:` (hosted runner images ship Rust); builds in `contrib/` or `Documentation/`; documentation-only `make` targets.
 - **Version** is parsed from the tarball name, `--branch vX`, `ARG/ENV GIT_VERSION=X`:
   - ≥ 2.55, unknown or `master` → `error`;
   - < 2.55 → `warning` ("breaks when bumped").
@@ -315,10 +316,11 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 
 ### G3701 `init-then-fetch-hash-mismatch`
 
+- **Fires when** `Init{pins.object_format = none}` is followed, in the same unit and directory, by `fetch`, `pull` or `remote add -f` from a remote that is **not** a repo created in the same unit. One finding per init.
   - Example (the CI idiom for fetching one SHA): `git init src && cd src && git remote add origin "$URL" && git fetch --depth 1 origin "$SHA"`.
 - **Silent:**
   - pinned format (`--object-format`, `-c init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, earlier `config`);
-  - local remotes created in the unit, since both sides share the new default;
+  - local remotes created in the unit, since both sides share the new default. An unexplained remote name or variable counts as one when the unit also runs `git init --bare`;
   - `git clone`.
 - **Confidence:** high when the remote is a URL (`https://`, `ssh://`, `git@`, `git://`) or a URL-named variable; otherwise medium.
 - **Why:** 3.0 makes the new repo SHA-256. A SHA-1 server answers `fatal: mismatched algorithms: client sha256; server sha1` (probe ✅). Most GitHub repos are SHA-1.

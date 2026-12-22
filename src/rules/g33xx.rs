@@ -10,6 +10,7 @@ use std::ops::Range;
 use super::{
     ALL_GIT, At, Confidence, Example, FactRule, FixTemplate, Hit, Out, Premise, PremiseStatus,
     RuleMeta, Severity, UnitCtx,
+    seq::{self, local_path},
 };
 use crate::analyze::{Cwd, Event, EventAt, GitCall, Word};
 use crate::version::GitVersion;
@@ -73,13 +74,7 @@ struct Repo {
 
 /// Latest repo holding `dir`: `(index, maybe)`.
 fn repo_of(repos: &[Repo], dir: &Cwd) -> Option<(usize, bool)> {
-    let sure = repos.iter().rposition(|r| dir.inside(&r.dir) == Some(true));
-    sure.map(|i| (i, false)).or_else(|| {
-        repos
-            .iter()
-            .rposition(|r| dir.inside(&r.dir).is_none())
-            .map(|i| (i, true))
-    })
+    seq::repo_of(repos, |r| &r.dir, dir)
 }
 
 /// Directory a remote word names, when it is a local path or a remote
@@ -89,15 +84,6 @@ fn remote_dir(remote: &str, at: &Cwd, remotes: &[(String, Cwd)]) -> Option<Cwd> 
         return Some(d.clone());
     }
     local_path(remote).then(|| at.join_str(remote))
-}
-
-fn local_path(u: &str) -> bool {
-    let scp = u.find(':').is_some_and(|c| c > 1 && !u[..c].contains('/'));
-    !u.contains("://")
-        && !u.contains('$')
-        && !u.contains('@')
-        && !scp
-        && (u.contains('/') || u.starts_with('.') || u.ends_with(".git"))
 }
 
 /// Source side of a push refspec.

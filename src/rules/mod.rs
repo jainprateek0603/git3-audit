@@ -21,7 +21,10 @@ mod g31xx;
 mod g32xx;
 mod g33xx;
 mod g34xx;
+mod g35xx;
 mod g36xx;
+mod g37xx;
+mod seq;
 mod settings;
 
 /// Impact if the finding is true. Ordered: `Note < Warning < Error`.
@@ -362,7 +365,10 @@ pub static RULES: &[&dyn Rule] = &[
     &g34xx::G3405,
     &g34xx::G3406,
     &g34xx::G3407,
+    &g35xx::G3501,
     &g36xx::G3601,
+    &g37xx::G3701,
+    &g37xx::G3702,
 ];
 
 /// Look a rule up by code or slug (case-insensitive code).
