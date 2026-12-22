@@ -87,6 +87,14 @@ jobs:
       - run: git clone https://github.com/git/git && make -C git
 ```
 
+`Makefile`
+
+```sh
+git:
+	git clone --depth 1 https://github.com/git/git
+	$(MAKE) -C git install
+```
+
 Not reported:
 
 `Dockerfile`
@@ -157,6 +165,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: git clone https://github.com/git/git && make -C git
+```
+
+`Makefile`
+
+```sh
+app:
+	git clone https://github.com/o/app
+	$(MAKE) -C app
 ```
 
 ## Ignoring it

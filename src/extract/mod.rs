@@ -12,8 +12,11 @@ use crate::source::Source;
 
 mod dockerfile;
 mod gitconfig;
+mod makefile;
 mod yaml;
 mod yaml_map;
+
+pub(crate) use makefile::define_bodies as makefile_defines;
 
 /// Interpreter name (`bash`, `/usr/bin/pwsh`, `cmd.exe /c`) → language.
 fn yaml_shell_lang(value: &str) -> Lang {
@@ -109,8 +112,9 @@ pub fn extract(kind: FileKind, src: &Source) -> Extracted {
         | FileKind::GitlabCi
         | FileKind::CiYaml(_)
         | FileKind::GenericYaml => yaml::extract(kind, &src.text),
-        // Makefile recipes: M3. Docs: only with --include-docs (later).
-        FileKind::Makefile | FileKind::Docs => Extracted::default(),
+        FileKind::Makefile => makefile::extract(&src.text),
+        // Only with --include-docs (later).
+        FileKind::Docs => Extracted::default(),
     }
 }
 

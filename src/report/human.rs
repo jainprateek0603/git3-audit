@@ -202,12 +202,6 @@ pub fn footer(report: &ScanReport) -> String {
         let skipped = join(report.skipped.iter().map(|(k, n)| format!("{k} {n}")));
         let _ = writeln!(out, "not scanned: {skipped}");
     }
-    if let Some(n) = report.by_kind.get("makefile") {
-        let _ = writeln!(
-            out,
-            "partly scanned: makefile {n} (recipes are not analysed yet, only object IDs)"
-        );
-    }
     if report.partly_parsed > 0 {
         let _ = writeln!(
             out,

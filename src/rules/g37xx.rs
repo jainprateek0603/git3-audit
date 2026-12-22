@@ -135,8 +135,9 @@ fn resolve(remote: &str, at: &Cwd, client: usize, repos: &[Repo], helper: bool) 
     Remote::Elsewhere(u8::from(!url_variable(remote)))
 }
 
-/// `env: GIT_DEFAULT_HASH: sha1` in YAML and `ENV GIT_DEFAULT_HASH=sha1` in a
-/// Dockerfile. Coarse: one pin anywhere covers the whole file.
+/// `env: GIT_DEFAULT_HASH: sha1` in YAML, `ENV GIT_DEFAULT_HASH=sha1` in a
+/// Dockerfile and `export GIT_DEFAULT_HASH = sha1` in a Makefile. Coarse: one
+/// pin anywhere covers the whole file.
 fn pinned_by_file(file: &FileCtx<'_>) -> bool {
     let env = |line: &str| -> bool {
         match file.kind {
@@ -148,6 +149,9 @@ fn pinned_by_file(file: &FileCtx<'_>) -> bool {
                             .to_ascii_lowercase()
                             .contains("init.defaultobjectformat"))
             }
+            FileKind::Makefile => line
+                .strip_prefix("export ")
+                .is_some_and(|l| l.trim_start().starts_with("GIT_DEFAULT_HASH")),
             FileKind::GhaWorkflow
             | FileKind::GhaAction
             | FileKind::GitlabCi
@@ -442,6 +446,14 @@ pub(super) static G3701: NetRule = NetRule {
                 "install.sh",
                 "git init \"${DIR}\"\ngit --git-dir=\"${DIR}/.git\" remote add origin \"$(source_url)\"\ngit --git-dir=\"$DIR\"/.git --work-tree=\"$DIR\" fetch origin tag v1 --depth=1\n",
             ),
+            Example::fires(
+                "a.ps1",
+                "git init src\nSet-Location src\ngit remote add origin $Url\ngit fetch --depth 1 origin $Sha\n",
+            ),
+            Example::fires(
+                "Makefile",
+                "src:\n\tgit init $@\n\tcd $@ && git fetch --depth 1 $(URL) $(REV)\n",
+            ),
             Example::silent(
                 "a.sh",
                 "git init lib\ngit init app\ncd app\ngit submodule add ../lib sub\ncd sub\ngit fetch\n",
@@ -495,6 +507,14 @@ pub(super) static G3701: NetRule = NetRule {
                 ".github/workflows/ci.yml",
                 "on: push\nenv:\n  GIT_DEFAULT_HASH: sha1\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: git init . && git fetch https://github.com/o/r\n",
             ),
+            Example::silent(
+                "a.ps1",
+                "$env:GIT_DEFAULT_HASH = 'sha1'\ngit init src\ngit -C src fetch $Url\n",
+            ),
+            Example::silent(
+                "Makefile",
+                "export GIT_DEFAULT_HASH = sha1\nsrc:\n\tgit init $@ && cd $@ && git fetch $(URL)\n",
+            ),
         ],
     },
 };
@@ -535,6 +555,14 @@ pub(super) static G3702: NetRule = NetRule {
                 ".github/workflows/pages.yml",
                 "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cd public\n          git init\n          git add -A && git commit -m deploy\n          git push --force https://x:${{ secrets.T }}@github.com/o/r.git HEAD:gh-pages\n",
             ),
+            Example::fires(
+                "a.ps1",
+                "Push-Location dist\ngit init\ngit add -A\ngit commit -m deploy\ngit push -f $Remote HEAD:gh-pages\n",
+            ),
+            Example::fires(
+                "Makefile",
+                "deploy:\n\tcd dist && git init && git add -A && git commit -m x && git push -f $(REMOTE) HEAD:gh-pages\n",
+            ),
             Example::silent(
                 "a.sh",
                 "git init --object-format=sha1 site && cd site && git push -f \"$REMOTE\" HEAD:gh-pages\n",
@@ -551,6 +579,10 @@ pub(super) static G3702: NetRule = NetRule {
             Example::silent(
                 "a.sh",
                 "git init fixture\ncd app && git push https://github.com/o/r HEAD\n",
+            ),
+            Example::silent(
+                "a.ps1",
+                "git init --object-format=sha1 site\ngit -C site push $Remote HEAD\n",
             ),
         ],
     },

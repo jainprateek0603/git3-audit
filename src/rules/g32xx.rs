@@ -4,9 +4,10 @@
 //!
 //! Literal rules. They read string and regex literals in source code, and
 //! the text outside comments of YAML scalars, Dockerfiles and gitconfig.
-//! In shell (scripts, `run:` steps, `RUN`, recipes) the pattern rules
+//! In shell (scripts, `run:` steps, `RUN`, recipes, PowerShell) the pattern rules
 //! G3201/G3202 read only the arguments of `grep`/`egrep`/`sed`/`awk`/`perl`
-//! and the right side of `[[ x =~ re ]]`, so `echo '[0-9a-f]{40}'` stays
+//! and the right side of `[[ x =~ re ]]`, in PowerShell the regexes given to
+//! `-match`, `-replace`, `-split`, `Select-String` and `[regex]`, so `echo '[0-9a-f]{40}'` stays
 //! silent. G3203 reads all shell text outside comments: its IDs are values,
 //! compared with `[`, `case` and `git` arguments in hooks and CI.
 
@@ -16,7 +17,7 @@ use super::{
     ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Premise, PremiseStatus, Rule,
     RuleMeta, Severity, Sink, UnitCtx, change,
 };
-use crate::analyze::{CommandCall, Facts, analyze_region, code_literals, program};
+use crate::analyze::{CommandCall, Facts, analyze_region, code_literals, program, pwsh_text};
 use crate::classify::{CodeLang, FileKind};
 use crate::extract::{Lang, extract};
 
@@ -128,7 +129,13 @@ impl Rule for LiteralRule {
                 } else {
                     Vec::new()
                 };
-                for line in uncommented(text, kind == FileKind::GitConfig) {
+                let lines = match kind {
+                    // comments and quotes that span lines
+                    FileKind::Pwsh => pwsh_text(text).map(|t| without(text, &t.comments)),
+                    _ => None,
+                };
+                let lines = lines.unwrap_or_else(|| uncommented(text, kind == FileKind::GitConfig));
+                for line in lines {
                     for r in outside(line, &shell) {
                         let base = r.start;
                         let from = sink.hits.len();
@@ -190,6 +197,16 @@ fn uses_values(program: &str) -> bool {
     program == "git" || EVALUATORS.contains(&program) || PATTERN_PROGRAMS.contains(&program)
 }
 
+/// PowerShell commands that only print. `Write-Output` gives a value.
+const PWSH_PRINT: &[&str] = &[
+    "Write-Host",
+    "Write-Verbose",
+    "Write-Debug",
+    "Write-Information",
+    "Write-Warning",
+    "Write-Error",
+];
+
 /// Programs run as `git <name>` that are not part of Git.
 const EXTERNAL_SUBS: &[&str] = &["lfs", "annex", "crypt", "secret", "flow", "town"];
 
@@ -200,6 +217,14 @@ const EXTERNAL_SUBS: &[&str] = &["lfs", "annex", "crypt", "secret", "flow", "tow
 fn printed(file: &FileCtx<'_>) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     for unit in extract(file.kind, file.source).units {
+        for region in unit.regions.iter().filter(|r| r.lang == Lang::Pwsh) {
+            for c in &analyze_region(region).commands {
+                let name = c.argv.first().and_then(|w| w.text.as_deref());
+                if name.is_some_and(|n| PWSH_PRINT.iter().any(|p| n.eq_ignore_ascii_case(p))) {
+                    out.push(region.map.to_file_range(c.span.clone()));
+                }
+            }
+        }
         for region in unit.regions.iter().filter(|r| r.lang == Lang::Sh) {
             let facts = analyze_region(region);
             // `echo "$(git diff <id>)"`: the inner command does use it
@@ -321,6 +346,25 @@ fn outside(r: Range<usize>, holes: &[Range<usize>]) -> Vec<Range<usize>> {
             })
             .collect();
     }
+    out
+}
+
+/// Per line, the parts outside `comments` (in order).
+fn without(text: &str, comments: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut add = |from: usize, to: usize| {
+        let mut at = from;
+        for line in text[from..to].split_inclusive('\n') {
+            out.push(at..at + line.len());
+            at += line.len();
+        }
+    };
+    let mut from = 0;
+    for c in comments {
+        add(from, c.start.max(from));
+        from = c.end.max(from);
+    }
+    add(from, text.len());
     out
 }
 
@@ -483,7 +527,7 @@ pub(super) static G3201: LiteralRule = LiteralRule {
         confidence: Confidence::High,
         change: change::SHA256,
         explain: "SHA-256 object IDs have 64 hex digits, so a pattern for exactly 40 rejects them. This matters where IDs from new repositories reach the pattern; a check of IDs from a SHA-1-only service is safe to ignore.\n\n\
-                  In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns.",
+                  In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns. In PowerShell, these are `-match`, `-replace`, `-split`, `switch -Regex`, `Select-String`, `[regex]` and `ValidatePattern`.",
         fixes: &[
             fix(
                 "ere",
@@ -515,6 +559,18 @@ pub(super) static G3201: LiteralRule = LiteralRule {
                 ".github/workflows/ci.yml",
                 "on: push\nenv:\n  OID_RE: '^[0-9a-f]{40}$'\njobs:\n  a:\n    steps:\n      - run: true\n",
             ),
+            Example::fires(
+                "a.ps1",
+                "if ($rev -match '^[0-9a-f]{40}$') { git show $rev }\n",
+            ),
+            Example::fires(
+                "a.ps1",
+                "git log | Select-String -Pattern 'commit ([0-9a-f]{40})'\n",
+            ),
+            Example::fires(
+                "Makefile",
+                "x:\n\tgit rev-parse HEAD | grep -E '^[0-9a-f]{40}$$'\n",
+            ),
             Example::silent("a.py", "OID = re.compile(r\"^[0-9a-f]{40,64}$\")\n"),
             Example::silent(
                 "a.py",
@@ -535,6 +591,15 @@ pub(super) static G3201: LiteralRule = LiteralRule {
                 ".github/workflows/ci.yml",
                 "on: push\njobs:\n  a:\n    steps:\n      - run: echo 'ids match [0-9a-f]{40}' > note.txt\n",
             ),
+            Example::silent(
+                "a.ps1",
+                "if ($rev -match '^([0-9a-f]{40}|[0-9a-f]{64})$') { git show $rev }\n",
+            ),
+            Example::silent(
+                "a.ps1",
+                "Write-Host '[0-9a-f]{40}' # -match '[0-9a-f]{40}'\n",
+            ),
+            Example::silent("Makefile", "x:\n\t@echo '[0-9a-f]{40}'\n"),
         ],
     },
     needles: &["{40"],
@@ -569,7 +634,7 @@ pub(super) static G3202: LiteralRule = LiteralRule {
         confidence: Confidence::High,
         change: change::SHA256,
         explain: "SHA-256 object IDs have 64 hex digits, so a pattern for an abbreviated or full ID that stops at 40 rejects full IDs, or cuts them when it is not anchored.\n\n\
-                  In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns.",
+                  In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns. In PowerShell, these are `-match`, `-replace`, `-split`, `switch -Regex`, `Select-String`, `[regex]` and `ValidatePattern`.",
         fixes: &[fix(
             "max-64",
             "raise the upper bound to 64: `[0-9a-f]{7,64}`",
@@ -582,6 +647,14 @@ pub(super) static G3202: LiteralRule = LiteralRule {
             Example::fires("a.sh", "sudo sed -n '/^[0-9a-f]\\{7,40\\}$/p' revs\n"),
             Example::fires("a.sh", "git log | awk '$1 ~ /^[0-9a-f]{7,40}$/'\n"),
             Example::fires("a.py", "REV = \"[0-9a-f]\\\\{7,40\\\\}\"\n"),
+            Example::fires(
+                "a.ps1",
+                "$ok = [regex]::IsMatch($rev, '^[0-9a-f]{7,40}$')\n",
+            ),
+            Example::fires(
+                "Makefile",
+                "x:\n\t@echo $(REV) | grep -Eq '^[0-9a-f]{7,40}$$'\n",
+            ),
             Example::silent("a.py", "REV = re.compile(r\"\\b[0-9a-f]{7,64}\\b\")\n"),
             Example::silent(
                 "a.py",
@@ -591,6 +664,7 @@ pub(super) static G3202: LiteralRule = LiteralRule {
             Example::silent("a.sh", "# matches [0-9a-f]{7,40}\ngit log\n"),
             Example::silent("a.sh", "printf '%s\\n' '[0-9a-f]{7,40}' >> patterns.txt\n"),
             Example::silent("a.sh", "expr \"$r\" : '[0-9a-f]\\{7,40\\}$'\n"),
+            Example::silent("a.ps1", "$ok = $rev -match '^[0-9a-f]{7,64}$'\n"),
         ],
     },
     needles: &[",40}", ",40\\"],
@@ -724,6 +798,10 @@ pub(super) static G3203: LiteralRule = LiteralRule {
                 "a.js",
                 "const ZERO = '0000000000000000000000000000000000000000';\n",
             ),
+            Example::fires(
+                "a.ps1",
+                "if ($old -eq '0000000000000000000000000000000000000000') { git log }\n",
+            ),
             Example::silent(
                 "a.sh",
                 "zero=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')\n[ \"$old\" = \"$zero\" ]\n",
@@ -743,6 +821,10 @@ pub(super) static G3203: LiteralRule = LiteralRule {
             Example::silent(
                 "a.py",
                 "TREE = \"4b825dc642cb6eb9a060e54bf8d69288fbee49041\"  # git\n",
+            ),
+            Example::silent(
+                "a.ps1",
+                "<#\n Example: e83c5163316f89bfbde7d9ab23ca2e25604af290\n#>\ngit log\n",
             ),
         ],
     },

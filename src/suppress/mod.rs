@@ -8,7 +8,7 @@
 //! ```
 //!
 //! A directive must follow a comment marker (`#`, `//`, `--`, `;`, `REM`,
-//! `::`, `<!--`, `/*`). An `ignore` without IDs covers every rule and is
+//! `::`, `<!--`, `/*`, `<#`). An `ignore` without IDs covers every rule and is
 //! reported as a `blanket-ignore` diagnostic.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,9 +19,9 @@ use crate::source::Source;
 pub mod baseline;
 
 const MARKER: &str = "git3-audit:";
-/// `<!--` before `--`: the longest marker must win.
+/// `<!--` before `--`, `<#` before `#`: the longest marker must win.
 const COMMENTS: &[&str] = &[
-    "<!--", "#", "//", "--", ";", "/*", "::", "REM", "rem", "Rem",
+    "<!--", "<#", "#", "//", "--", ";", "/*", "::", "REM", "rem", "Rem",
 ];
 /// `ignore-file` must appear within this many lines.
 pub const FILE_DIRECTIVE_LINES: usize = 10;
@@ -184,6 +184,13 @@ fn parse_line(text: &str) -> Option<Result<Found, String>> {
     let before = text[..at].trim_end();
     let marker = COMMENTS.iter().find(|m| before.ends_with(*m))?;
     let lead = &before[..before.len() - marker.len()];
+    // `@# …` in a Makefile: a comment that make does not print
+    let bare = lead.trim_end_matches(['@', '-', '+']);
+    let lead = if *marker == "#" && bare.trim().is_empty() {
+        bare
+    } else {
+        lead
+    };
     // The marker starts the line or follows whitespace: not `THEOREM git3-audit:`
     // and not `"…\n# git3-audit:"` inside a string literal.
     if !(lead.is_empty() || lead.ends_with(char::is_whitespace)) {
@@ -221,7 +228,7 @@ fn parse_line(text: &str) -> Option<Result<Found, String>> {
         return Some(Err(format!("unexpected text after `{MARKER} ignore`")));
     };
     let reason = reason.trim_end();
-    let reason = ["-->", "*/"]
+    let reason = ["-->", "*/", "#>"]
         .iter()
         .find_map(|end| reason.strip_suffix(end))
         .unwrap_or(reason)
@@ -290,6 +297,7 @@ mod tests {
             some("docs")
         );
         assert_eq!(reason("/* git3-audit: ignore[G3101] */"), None);
+        assert_eq!(reason("<# git3-audit: ignore[G3101] old #>"), some("old"));
         assert_eq!(reason("# git3-audit: ignore all of it"), some("all of it"));
     }
 
@@ -310,6 +318,8 @@ mod tests {
             ":: git3-audit: ignore[G3101]",
             "<!-- git3-audit: ignore[G3101] -->",
             "/* git3-audit: ignore[G3101] */",
+            "<# git3-audit: ignore[G3101] #>",
+            "\t@# git3-audit: ignore[G3101]",
         ] {
             assert!(dirs(line).covers("G3101", "", 1), "{line}");
         }

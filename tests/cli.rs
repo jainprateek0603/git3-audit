@@ -167,7 +167,7 @@ fn footer_names_every_gap() {
     let dir = tempfile::tempdir().unwrap();
     let w = |p: &str, b: &[u8]| std::fs::write(dir.path().join(p), b).unwrap();
     w(".git3-audit.toml", b"[rules]\nG3103 = \"off\"\n");
-    w("Makefile", b"all:\n\tgit whatchanged\n");
+    w("Makefile", b"all:\n\tgit log\n");
     w("bad.yml", b"x: [\n]\ny:\n  - run: git log\n");
     w("lossy.sh", b"echo \xff; git log; cat .git/HEAD\n");
     w("bin.sh", b"\0\0");
@@ -180,7 +180,6 @@ fn footer_names_every_gap() {
         .stdout(
             predicate::str::contains("rules: 19 run, 1 off in the config\n")
                 .and(predicate::str::contains("(makefile 1, shell 1, yaml 1)"))
-                .and(predicate::str::contains("partly scanned: makefile 1 "))
                 .and(predicate::str::contains("not fully parsed: 1 "))
                 .and(predicate::str::contains("binary 1, docs 1"))
                 .and(predicate::str::contains("1 file(s) not valid UTF-8"))
@@ -652,6 +651,39 @@ fn files_from_stdin_and_file() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("cannot read "));
+}
+
+/// Ignore comments work in PowerShell and Makefiles, and text that only looks
+/// like one (here-strings, `define` blocks) is no unused comment.
+#[test]
+fn ignore_comments_in_powershell_and_makefiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = |p: &str, t: &str| std::fs::write(dir.path().join(p), t).unwrap();
+    let hidden = "gc .git/HEAD # git3-audit: ignore[G3103] a\n<# git3-audit: ignore[G3103] b #>\ngc .git/HEAD\n";
+    let text = "$t = @'\n# git3-audit: ignore[G3103]\nx # git3-audit: ignore\n'@\n";
+    w("a.ps1", &format!("{hidden}{text}"));
+    w(
+        "Makefile",
+        "x:\n\t@cat .git/HEAD # git3-audit: ignore[G3103] a\n\t@# git3-audit: ignore[G3103] b\n\tcat .git/HEAD\ndefine T\n# git3-audit: ignore[G3103]\nx # git3-audit: ignore\nendef\ndefine R\n\tcat .git/HEAD # git3-audit: ignore[G3103]\nendef\n",
+    );
+    let scan = || {
+        git3_audit()
+            .arg("scan")
+            .arg(dir.path())
+            .args(["--report-unused-ignores", "--deny-blanket-ignores"])
+            .assert()
+    };
+    scan()
+        .code(0)
+        .stdout(predicate::str::contains("unused ignores: 0\n"))
+        .stderr("");
+    w("b.ps1", "git log # git3-audit: ignore[G3103]\n");
+    w("b.mk", "x:\n\tgit log # git3-audit: ignore[G3103]\n");
+    scan()
+        .stdout(predicate::str::contains("unused ignores: 2 "))
+        .stderr(
+            predicate::str::contains("b.ps1: line 1").and(predicate::str::contains("b.mk: line 2")),
+        );
 }
 
 #[test]

@@ -135,6 +135,12 @@ pub(super) static G3101: FactRule = FactRule {
                 "a.py",
                 "open(os.path.join(r, '.git', 'refs', 'heads', b))\n",
             ),
+            Example::fires("a.ps1", "$sha = Get-Content \"$gitDir/refs/heads/main\"\n"),
+            Example::fires(
+                "a.ps1",
+                "if (Test-Path .git\\packed-refs) { Select-String v1 .git\\packed-refs }\n",
+            ),
+            Example::fires("Makefile", "REV := $(shell cat .git/refs/heads/main)\n"),
             Example::silent(
                 "a.sh",
                 "git init --ref-format=files r\ncat r/.git/refs/heads/main\n",
@@ -153,6 +159,11 @@ pub(super) static G3101: FactRule = FactRule {
             Example::silent("a.sh", "cat .git/FETCH_HEAD .git/config\n"),
             Example::silent("a.sh", "echo $sha > .git/refs/heads/x\n"),
             Example::silent("a.py", "print('.git/refs/heads/main')\n"),
+            Example::silent("a.ps1", "Get-Content .git/config # .git/packed-refs\n"),
+            Example::silent(
+                "Makefile",
+                "x:\n\t@echo .git/refs/heads/main # .git/packed-refs\n",
+            ),
         ],
     },
     check: |u, out| {
@@ -205,10 +216,14 @@ pub(super) static G3102: FactRule = FactRule {
             Example::fires("a.sh", "mv .git/refs/heads/a .git/refs/heads/b\n"),
             Example::fires("a.sh", "sed -i '/old/d' .git/packed-refs\n"),
             Example::fires("a.js", "fs.writeFileSync('.git/refs/heads/x', sha)\n"),
+            Example::fires("a.ps1", "Set-Content -Path .git/refs/heads/x -Value $sha\n"),
+            Example::fires("Makefile", "clean:\n\t@rm -rf .git/refs/original\n"),
             Example::silent("a.sh", "rm -f .git/refs/remotes/origin/*.lock\n"),
             Example::silent("a.sh", "git update-ref refs/heads/x \"$sha\"\n"),
             Example::silent("a.sh", "git branch -D x; rm -f .git/index.lock\n"),
             Example::silent("a.sh", "cat .git/refs/heads/main > sha.txt\n"),
+            Example::silent("a.ps1", "Remove-Item .git/index.lock -Force\n"),
+            Example::silent("Makefile", "x:\n\tgit update-ref -d refs/original/x\n"),
         ],
     },
     check: |u, out| {
@@ -262,10 +277,27 @@ pub(super) static G3103: FactRule = FactRule {
             Example::fires("a.sh", "read -r h < \"$gitdir/HEAD\"\n"),
             Example::fires("a.py", "h = open('.git/HEAD').read()\n"),
             Example::fires("a.go", "b, _ := os.ReadFile(\".git/HEAD\")\n"),
+            Example::fires(
+                "a.ps1",
+                "$head = [IO.File]::ReadAllText(\"$root/.git/HEAD\")\n",
+            ),
+            Example::fires(
+                "Makefile",
+                "version.h: .git/HEAD\n\tcat $(TOP)/.git/HEAD > $@\n",
+            ),
+            Example::fires(
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - shell: pwsh\n        run: |\n          Get-Content .git/HEAD\n",
+            ),
             Example::silent("a.sh", "test -f .git/HEAD && [ -e .git/HEAD ]\n"),
             Example::silent("a.sh", "git rev-parse HEAD\n"),
             Example::silent("a.py", "p = os.path.join(d, '.git', 'HEAD')\n"),
             Example::silent("a.sh", "cat .git/FETCH_HEAD .git/MERGE_HEAD\n"),
+            Example::silent("a.ps1", "if (Test-Path .git/HEAD) { git rev-parse HEAD }\n"),
+            Example::silent(
+                "Makefile",
+                "version.h: .git/HEAD\n\tgit rev-parse HEAD > $@\n",
+            ),
         ],
     },
     check: |u, out| {
@@ -311,9 +343,12 @@ pub(super) static G3104: FactRule = FactRule {
             Example::fires("a.sh", "printf 'ref: %s\\n' \"$r\" > \"$GIT_DIR/HEAD\"\n"),
             Example::fires("a.sh", "sed -i s/master/main/ .git/HEAD\n"),
             Example::fires("a.rb", "File.write('.git/HEAD', ref)\n"),
+            Example::fires("a.ps1", "'ref: refs/heads/dev' | Out-File .git/HEAD\n"),
+            Example::fires("Makefile", "x:\n\techo 'ref: refs/heads/dev' > .git/HEAD\n"),
             Example::silent("a.sh", "git symbolic-ref HEAD refs/heads/dev\n"),
             Example::silent("a.sh", "cat .git/HEAD > head.txt\n"),
             Example::silent("a.sh", "rm -f .git/HEAD.lock\n"),
+            Example::silent("a.ps1", "Write-Host 'ref: x > .git/HEAD'\n"),
         ],
     },
     check: |u, out| {
@@ -358,12 +393,17 @@ pub(super) static G3105: FactRule = FactRule {
             ),
             Example::fires("a.py", "if os.path.exists('.git/REBASE_HEAD'): pass\n"),
             Example::fires("a.sh", "test -e $(git rev-parse --git-path REVERT_HEAD)\n"),
+            Example::fires(
+                "a.ps1",
+                "if (Test-Path \"$gitDir/CHERRY_PICK_HEAD\") { 'busy' }\n",
+            ),
             Example::silent("a.sh", "cat .git/FETCH_HEAD; [ -f .git/MERGE_HEAD ]\n"),
             Example::silent("a.sh", "cat .git/MERGE_MSG .git/BISECT_LOG\n"),
             Example::silent(
                 "a.sh",
                 "[ -d .git/rebase-merge ] || git rev-parse ORIG_HEAD\n",
             ),
+            Example::silent("a.ps1", "Test-Path .git/MERGE_MSG\n"),
         ],
     },
     check: |u, out| {

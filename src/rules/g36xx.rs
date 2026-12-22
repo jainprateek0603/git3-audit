@@ -250,6 +250,14 @@ pub(super) static G3601: BareRule = BareRule {
                 ".github/workflows/ci.yml",
                 "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: git init --bare fixture.git && git -C fixture.git symbolic-ref HEAD refs/heads/main\n",
             ),
+            Example::fires(
+                "a.ps1",
+                "git init --bare srv.git\nPush-Location srv.git\ngit config receive.denyNonFastForwards true\nPop-Location\n",
+            ),
+            Example::fires(
+                "Makefile",
+                "x:\n\tgit init --bare srv.git\n\tgit -C srv.git config http.receivepack true\n",
+            ),
             Example::silent(
                 "a.sh",
                 "git init --bare srv.git\ngit --git-dir=srv.git config receive.denyNonFastForwards true\n",
@@ -266,6 +274,10 @@ pub(super) static G3601: BareRule = BareRule {
             Example::silent("hooks/post-receive", "cd /srv/site.git && git log -1\n"),
             Example::silent("a.sh", "git clone \"$URL\" app.git && git -C app.git log\n"),
             Example::silent("a.sh", "git -C repo/.git log\n"),
+            Example::silent(
+                "a.ps1",
+                "git init --bare srv.git\ngit --git-dir srv.git log\n",
+            ),
         ],
     },
 };

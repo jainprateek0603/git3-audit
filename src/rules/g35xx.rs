@@ -648,6 +648,10 @@ pub(super) static G3501: BuildRule = BuildRule {
                 ".github/workflows/ci.yml",
                 "on: push\njobs:\n  a:\n    runs-on: ubuntu-slim\n    steps:\n      - run: git clone https://github.com/git/git && make -C git\n",
             ),
+            Example::fires(
+                "Makefile",
+                "git:\n\tgit clone --depth 1 https://github.com/git/git\n\t$(MAKE) -C git install\n",
+            ),
             Example::silent(
                 "Dockerfile",
                 "FROM debian:12\nRUN apt-get install -y make gcc rustc cargo\nRUN git clone https://github.com/git/git && cd git && make install\n",
@@ -679,6 +683,10 @@ pub(super) static G3501: BuildRule = BuildRule {
             Example::silent(
                 ".github/workflows/ci.yml",
                 "on: push\njobs:\n  l:\n    runs-on: ubuntu-slim\n    steps:\n      - run: make lint\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: git clone https://github.com/git/git && make -C git\n",
+            ),
+            Example::silent(
+                "Makefile",
+                "app:\n\tgit clone https://github.com/o/app\n\t$(MAKE) -C app\n",
             ),
         ],
     },

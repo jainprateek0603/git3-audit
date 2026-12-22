@@ -639,6 +639,16 @@ mod tests {
                 "[alias]\n\tw = !git whatchanged\n",
                 &["G3401"],
             ),
+            (
+                "a.ps1",
+                "git whatchanged `\n  -p\nGet-Content .git/ORIG_HEAD\n",
+                &["G3401", "G3105"],
+            ),
+            (
+                "Makefile",
+                "x:\n\t@git whatchanged; \\\n\t cat .git/ORIG_HEAD\n",
+                &["G3401", "G3105"],
+            ),
         ] {
             let f = crate::engine::scan_text(path, text);
             let got: Vec<_> = f.iter().map(|f| f.code).collect();

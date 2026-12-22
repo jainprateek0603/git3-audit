@@ -386,6 +386,14 @@ pub(super) static G3301: FactRule = FactRule {
                 "a.sh",
                 "git init r && cd r && git rev-parse --verify refs/heads/master\n",
             ),
+            Example::fires(
+                "a.ps1",
+                "git init site\nSet-Location site\ngit commit --allow-empty -m x\ngit push origin master\n",
+            ),
+            Example::fires(
+                "Makefile",
+                "deploy:\n\tcd dist && git init && git add -A && \\\n\t  git commit -m x && git push origin master\n",
+            ),
             Example::silent("a.sh", "git init -b master r && git -C r log master\n"),
             Example::silent(
                 "a.sh",
@@ -413,6 +421,8 @@ pub(super) static G3301: FactRule = FactRule {
             ),
             Example::silent("a.sh", "git checkout master && git push origin master\n"),
             Example::silent("a.sh", "git init r\ncd other && git log master # not r\n"),
+            Example::silent("a.ps1", "git init -b master site\ngit -C site log master\n"),
+            Example::silent("Makefile", "x:\n\tcd a && git init\n\tgit log master\n"),
         ],
     },
     check,

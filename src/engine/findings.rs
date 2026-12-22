@@ -192,8 +192,11 @@ fn check_directives(
     }
     // In source code, a directive inside a string or quoted in another
     // comment is a test input or documentation, unless it hides something.
+    // So is one in a PowerShell string (here-strings) or a `define` block.
     let opaque = match kind {
         FileKind::Code(lang) => crate::analyze::code_opaque(lang, &src.text),
+        FileKind::Pwsh => crate::analyze::pwsh_text(&src.text).map_or_else(Vec::new, |t| t.strings),
+        FileKind::Makefile => crate::extract::makefile_defines(&src.text),
         _ => Vec::new(),
     };
     let quoted = |at: usize| opaque.iter().any(|s| s.start < at && at < s.end);

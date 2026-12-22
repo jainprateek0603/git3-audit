@@ -100,3 +100,22 @@ Intel Core i5-13450HX (10 cores, 16 threads), Windows 11, release build, nothing
 - Git calls through a project's own wrapper are not seen in code (pre-commit: `_git_cmd('fetch', …)`).
 - Some findings look right but have low confidence, so they are hidden by default: ohmyzsh `branch.plugin.zsh:11` and `github.plugin.zsh:48`, actions-gh-pages `git-utils.ts:226`, GitPython `test_repo.py:1261` (an error before; the file mentions reftable elsewhere).
 - Warnings were sampled, not all read.
+
+## PowerShell and Makefiles (2026-12-23)
+
+The same 20 repositories, plus 12 with many `.ps1` files or Makefiles: PowerShell, PowerShell-Docs-DSC, Scoop, posh-git, arcade, choco, vcpkg-tool, azure-sdk-tools, build-extra, openwrt, moby and redis. Compared with the build before the change:
+
+| | Errors | Warnings |
+|---|---|---|
+| Before | 85 | 231 |
+| After | 90 | 237 |
+
+- No finding was lost and no fingerprint changed.
+- All 5 new errors were read in their source, and none is a known false positive:
+  - posh-git `src/GitUtils.ps1` reads `HEAD`, `CHERRY_PICK_HEAD` and `REVERT_HEAD` as files (3 errors).
+  - PowerShell `Start-CodeCoverageRun.ps1` and azure-sdk-tools `pr-matrix-generation-acceptance.helpers.ps1` fetch from GitHub into a fresh `git init` (G3701).
+- The 6 new warnings are SHA-1-only patterns in `-match`, `-cnotmatch` and `ValidatePattern` (G3201).
+- The Makefiles (over 1,100) gave no new finding. A search for the known patterns in them found one miss: go-git's `Makefile` builds Git from a URL that is in a make variable (G3501).
+- Of about 9,750 recipe lines, 84 are not fully parsed (mostly calls to `make` functions that span lines). They are searched as plain text.
+
+Speed, best of 6 runs on files read before, with other programs running (so slower than the table above): PowerShell 0.32 s before and 0.34 s after, azure-sdk-tools 0.62 s and 0.71 s, moby 2.17 s and 2.21 s, kubernetes 4.81 s and 4.92 s, git 0.81 s and 0.78 s. openwrt went from 0.54 s to 0.76 s, because its 985 Makefiles are now read.

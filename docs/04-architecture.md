@@ -53,7 +53,7 @@ git3-audit/
 │  │   shell.rs · gha.rs · gitlab.rs · yaml_generic.rs · dockerfile.rs · makefile.rs
 │  │   gitconfig.rs · code_strings.rs · markdown.rs(--include-docs)
 │  ├─ analyze/                # Region → Facts; Unit → Events
-│  │   sh_ast.rs (tree-sitter-bash) · lex_fallback.rs · pwsh_lex.rs · git_call.rs
+│  │   sh_ast.rs (tree-sitter-bash) · lex_fallback.rs · pwsh.rs · git_call.rs
 │  │   file_access.rs · paths.rs (git-dir normalisation) · events.rs (pins, cwd tracking)
 │  ├─ rules/                  # mod.rs (registry) · meta.rs · fixes.rs · g31xx_*.rs … g38xx_*.rs
 │  ├─ engine/                 # prefilter (Aho-Corasick), rayon scheduling, catch_unwind, sort
@@ -161,7 +161,7 @@ flowchart TD
 | `Dockerfile` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `*.dockerfile`, `Containerfile*`; not when the extension is a script or source language (`dockerfile.rs`) |
 | `Makefile` | `Makefile`, `makefile`, `GNUmakefile`, `*.mk` |
 | `Shell` | `*.sh`, `*.bash`, `*.ksh`, `*.zsh` (parsed as bash, confidence −1), `*.bats`, `.envrc`; hook names under `.githooks/`, `.husky/` (husky hooks have **no shebang**), `hooks/`; shebang sh/bash/dash/ksh/zsh |
-| `Pwsh` / `Cmd` | `*.ps1`, `*.psm1` / `*.cmd`, `*.bat` (git-call detection only) |
+| `Pwsh` / `Cmd` | `*.ps1`, `*.psm1` / `*.cmd`, `*.bat` (`cmd` and `bat`: Git calls only) |
 | `GitConfig` | `.gitconfig`, `*.gitconfig`, `gitconfig`, `.config/git/config` |
 | `Code(lang)` | py, js/ts/jsx/tsx/mjs/cjs, go, rb, rs, java/kt/scala/groovy/gradle, `Jenkinsfile`, cs, php, pl, sql, prisma, c/cpp |
 | `Docs` | md, rst, adoc, txt. Skipped unless `--include-docs`, which scans fenced `sh`/`bash`/`shell`/`console` blocks |
@@ -175,7 +175,7 @@ flowchart TD
 | GHA composite action | `runs.steps` | in order |
 | GitLab | one per job | `default.before_script` + job `before_script` + `script` + `after_script`. Hidden/template jobs (`.foo:`) are their own units. Aliases are **not expanded** (ADR-03); analysed where defined |
 | Dockerfile | one per stage (`FROM`) | `RUN` in order; `SHELL` switches lexer; BuildKit `RUN --mount=…` flags stripped; heredoc `RUN <<EOF` bodies extracted |
-| Makefile | one per target recipe | recipe lines; `@`/`-`/`+` prefixes blanked (offset-preserving) |
+| Makefile | one per target recipe, one per `$(shell …)` and `VAR != …` | recipe lines with their `\` continuations, each in a new shell session; one region for the whole recipe with `.ONESHELL`. See below |
 | code file | whole file | string literals; list-form argv (Python/JS/Go/Ruby/Groovy) |
 
 **Regions** carry `lang`, `text` and a `SpanMap`: a piecewise-linear map from region byte ranges to file byte ranges.
@@ -189,8 +189,14 @@ flowchart TD
 **Pre-parse normalisation** is always **length-preserving**, so spans never shift:
 
 - GHA `${{ … }}` is replaced by a same-length identifier (`_GHAEXPR___…`). tree-sitter-bash would otherwise error on it.
-- Make recipe prefixes are blanked.
 - Dockerfile flags are blanked.
+
+**Makefiles** are the exception: `make` rewrites a recipe before the shell sees it, so the region holds the rewritten text and the `SpanMap` has a segment for each change.
+
+- Dropped: the tab (or `.RECIPEPREFIX`) of every recipe line, `@`, `-`, `+`, and a leading variable that only silences the command (`$(Q)git …`).
+- `$$` → `$`; `$(VAR)` → `${VAR}`; `$(MAKE)` → `make`; `$(RM)` → `rm -f`; automatic variables and function calls → an unknown variable. Values of other make variables are not looked up.
+- `target: ; cmd` is a recipe line. Both branches of `ifeq` are read. `SHELL = pwsh` makes the recipes PowerShell; a file with several different `SHELL` values is read as shell.
+- A `define` block is a recipe when a recipe runs it, or when all its lines start like recipe lines. One with rules in it is a template for `$(eval …)` and is read as a Makefile with one more level of `$`. Exported blocks, blocks named like a help text, and all others are text.
 
 YAML is read through **`saphyr-parser` events** (ADR-03):
 
@@ -210,6 +216,15 @@ Spike 2 (2026-12-10) confirmed span fidelity with conditions: `Marker` indexes a
 - `command_substitution` and `subshell` (recursed);
 - `pipeline` / `list`;
 - word nodes (`word`, `string`, `raw_string`, `concatenation`, `simple_expansion`, `expansion`).
+
+**PowerShell** (`pwsh.rs`) has a hand-written reader for `.ps1` files, `shell: pwsh`/`powershell` steps and PowerShell `RUN` lines. It gives the same facts as the shell walker:
+
+- commands and arguments with all quoting forms, backtick escapes and continuations, here-strings, comments, `&` and `.` calls, pipelines, script blocks and `$( … )`;
+- `$env:X = …`, `Set-Item Env:X` and `[Environment]::SetEnvironmentVariable` as exports; `Set-Location`, `Push-Location` and `Pop-Location` as `cd`, `pushd` and `popd`;
+- file cmdlets and their aliases, redirections and `[IO.File]` methods as file accesses, `Join-Path` included;
+- regexes of `-match`, `-replace`, `-split`, `switch -Regex`, `Select-String`, `[regex]` and `ValidatePattern` as patterns.
+
+A variable is known only if all its assignments in the file give the same value; parameters are unknown. Text the reader cannot parse is lexed as before, and its facts are degraded.
 
 `comment` nodes are skipped. `heredoc_body` is skipped unless the heredoc feeds `sh`/`bash`, in which case it becomes a nested region.
 

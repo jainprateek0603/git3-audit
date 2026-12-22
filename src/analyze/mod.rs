@@ -2,9 +2,9 @@
 //! execution units → events with pins and cwd tracking (arch §6.3).
 //!
 //! Shell goes through tree-sitter-bash with a quote-aware lexical fallback
-//! for statements the grammar cannot read. PowerShell and cmd use the
-//! lexer only (marked degraded) until the pwsh lexer lands (M3). Source code
-//! goes through a string and bracket tokenizer (`code`).
+//! for statements the grammar cannot read. PowerShell has its own reader
+//! (`pwsh`), cmd uses the lexer only (marked degraded). Source code goes
+//! through a string and bracket tokenizer (`code`).
 //! All spans are byte ranges in the region's text; `Region::map` turns them
 //! into file offsets.
 
@@ -19,12 +19,14 @@ mod events;
 mod git;
 mod lex;
 pub mod paths;
+mod pwsh;
 mod sh;
 
 pub use access::{AccessMode, AccessVia, FileAccess, program};
 pub use events::{ConfigScope, Cwd, Event, EventAt, Pins, unit_events};
 pub use git::{ConfigPair, GitCall, GitGlobals, Via, norm_key};
 pub use paths::PathExpr;
+pub(crate) use pwsh::text_parts as pwsh_text;
 
 /// Byte range in a region's text.
 pub type Span = Range<usize>;
@@ -88,7 +90,8 @@ pub struct Facts {
     pub commands: Vec<CommandCall>,
     pub git_calls: Vec<GitCall>,
     pub accesses: Vec<FileAccess>,
-    /// Right-hand operands of `[[ x =~ re ]]` (patterns, for G32xx).
+    /// Right-hand operands of `[[ x =~ re ]]`, and regexes in PowerShell
+    /// (patterns, for G32xx).
     pub matches: Vec<Word>,
     pub quality: ParseQuality,
 }
@@ -147,8 +150,9 @@ pub(crate) fn code_opaque(lang: crate::classify::CodeLang, src: &str) -> Vec<Spa
 pub fn analyze_region(region: &Region) -> Facts {
     let (commands, redirects, tests, quality) = match region.lang {
         Lang::Sh => sh::commands(&region.text),
-        // Lexer only until M3; whole region degraded.
-        Lang::Pwsh | Lang::Cmd => {
+        Lang::Pwsh => return pwsh_facts(region),
+        // Lexer only; whole region degraded.
+        Lang::Cmd => {
             let (cmds, redirects) = lex::commands(&region.text, 0..region.text.len());
             let quality = ParseQuality {
                 lexed: cmds.len(),
@@ -183,6 +187,25 @@ pub fn analyze_region(region: &Region) -> Facts {
     }
     facts.accesses.sort_by_key(|a| a.span.start);
     facts.commands = commands;
+    facts
+}
+
+fn pwsh_facts(region: &Region) -> Facts {
+    let out = pwsh::analyze(&region.text);
+    let mut facts = Facts {
+        accesses: out.accesses,
+        matches: out.matches,
+        quality: out.quality,
+        ..Facts::default()
+    };
+    for (i, c) in out.commands.iter().enumerate() {
+        if let Some(mut g) = git::git_call(c, i) {
+            g.degraded |= region.degraded || region.approx;
+            facts.git_calls.push(g);
+        }
+    }
+    facts.accesses.sort_by_key(|a| a.span.start);
+    facts.commands = out.commands;
     facts
 }
 
@@ -264,8 +287,8 @@ mod tests {
     }
 
     #[test]
-    fn pwsh_is_lexed_and_degraded() {
-        let f = analyze_region(&region(Lang::Pwsh, "git init x; Get-Content .git/HEAD\n"));
+    fn cmd_is_lexed_and_degraded() {
+        let f = analyze_region(&region(Lang::Cmd, "git init x & type .git\\HEAD\n"));
         assert_eq!(f.git_calls.len(), 1);
         assert!(f.git_calls[0].degraded);
         assert_eq!(f.quality.lexed, 2);

@@ -54,6 +54,8 @@ git3-audit rules                   # list all rules
 git3-audit explain G3701           # why it breaks, fixes, examples, how to ignore it
 ```
 
+It reads shell scripts, PowerShell scripts, Makefiles, Dockerfiles, Git config files, GitHub Actions, GitLab CI and other CI YAML, and strings and Git calls in source code. In `.cmd` and `.bat` files only plain Git calls are found.
+
 The report ends with what was and was not read. No findings does not prove that a repository is ready for Git 3.0.
 
 SARIF paths start at the repository root, also when you scan a folder of it. GitHub code scanning takes at most 25,000 results and 10 MB (gzip) per upload; above that, the least severe results are dropped, and stderr and the file say how many. Ignored findings are left out because GitHub would open alerts for them; `--sarif-suppressed` adds them for other viewers. `--sarif-category` keeps several uploads for one commit apart.
