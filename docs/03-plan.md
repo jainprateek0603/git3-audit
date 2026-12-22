@@ -113,6 +113,8 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 ### M2 — Rules complete → v0.1.0 · Dec 28 – Jan 8 · 8 pd
 
 - [ ] **Rules batch B** (sequence/semantic): G3201–G3203, G3301, G3601, G3701, G3702, G3501.
+  - [x] G3201–G3203. Done 2026-12-22: literal rules over string and regex literals in code and over text outside `#` comments elsewhere (shell, YAML, Dockerfile, gitconfig); a `{40}` next to a 64-digit form stays silent; G3203 is an error in hooks, CI and shell, a warning elsewhere. Open: comments are found line by line, so quotes that span lines can hide or expose a `#`; shell patterns are not limited to `grep`/`sed`/`awk`/`perl`/`[[ =~ ]]` arguments.
+  - [ ] G3301, G3601, G3701, G3702, G3501.
 - [ ] Each rule: ≥ 3 positive + ≥ 3 negative examples; a premise (or a justified `n/a`); a docs page generated from metadata.
 - [ ] `rules`, `explain`; `--min-git`; coverage footer.
 - [ ] cargo-dist release (6 targets): x86_64/aarch64 Linux gnu, x86_64 Linux musl, x86_64/aarch64 macOS, x86_64 Windows. Attestations + checksums. crates.io publish.

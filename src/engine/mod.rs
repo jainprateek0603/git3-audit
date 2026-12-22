@@ -423,6 +423,7 @@ mod policy_tests {
                             minus: u8::from(g.degraded),
                             fix: None,
                             related: Vec::new(),
+                            severity: None,
                         });
                     }
                 }

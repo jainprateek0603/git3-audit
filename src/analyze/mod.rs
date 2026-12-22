@@ -98,6 +98,38 @@ pub struct UnitFacts {
     pub events: Vec<EventAt>,
 }
 
+/// A string or regex literal in source code, for literal rules (G32xx).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeLiteral {
+    /// The whole literal, quotes included.
+    pub span: Span,
+    /// Value (escapes resolved for strings; source text for regexes).
+    pub text: String,
+    /// Offset of `text[0]` in the source when `text` is byte-for-byte the
+    /// source; `None` when escapes changed it (report `span` instead).
+    pub base: Option<usize>,
+}
+
+/// String and regex literals of source code in `lang`, in order.
+pub fn code_literals(lang: crate::classify::CodeLang, src: &str) -> Vec<CodeLiteral> {
+    code_lex::tokenize(lang, src)
+        .into_iter()
+        .filter_map(|t| match t {
+            code_lex::Tok::Str(l) => Some(CodeLiteral {
+                base: l.verbatim.then_some(l.inner.start),
+                span: l.span,
+                text: l.text,
+            }),
+            code_lex::Tok::Regex(s) => Some(CodeLiteral {
+                text: src[s.clone()].to_string(),
+                base: Some(s.start),
+                span: s,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Analyse one region.
 pub fn analyze_region(region: &Region) -> Facts {
     let (commands, redirects, tests, quality) = match region.lang {

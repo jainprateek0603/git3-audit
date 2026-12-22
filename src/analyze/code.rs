@@ -180,7 +180,7 @@ impl<'a> Code<'a> {
     fn span(&self, i: usize) -> Span {
         match &self.toks[i] {
             Tok::Str(l) => l.span.clone(),
-            Tok::Ident(s) => s.clone(),
+            Tok::Regex(s) | Tok::Ident(s) => s.clone(),
             Tok::Punct(_, at) => *at..*at + 1,
         }
     }

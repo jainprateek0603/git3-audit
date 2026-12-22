@@ -1,5 +1,5 @@
 //! Tokenizer for source code: string literals, identifiers and punctuation,
-//! with comments and regex literals skipped. One lexer for all languages,
+//! with comments skipped and regex literals kept as one token. One lexer for all languages,
 //! with per-language rules for quotes, prefixes and interpolation.
 
 use super::Span;
@@ -15,6 +15,8 @@ const MAX_RAW: usize = 4096;
 #[derive(Debug)]
 pub(super) enum Tok {
     Str(Lit),
+    /// `/…/` regex literal (JavaScript, Groovy, Ruby, Perl), slashes included.
+    Regex(Span),
     Ident(Span),
     Punct(u8, usize),
 }
@@ -62,6 +64,7 @@ pub(super) fn tokenize(lang: CodeLang, src: &str) -> Vec<Tok> {
             && regex_position(&out, src)
             && let Some(end) = regex_end(b, i)
         {
+            out.push(Tok::Regex(i..end));
             i = end;
             continue;
         } else if matches!(c, b'"' | b'\'' | b'`') {
@@ -124,7 +127,7 @@ fn regex_position(toks: &[Tok], src: &str) -> bool {
         None => true,
         Some(Tok::Punct(p, _)) => !matches!(p, b')' | b']' | b'}'),
         Some(Tok::Ident(s)) => matches!(&src[s.clone()], "return" | "if" | "when" | "and" | "or"),
-        Some(Tok::Str(_)) => false,
+        Some(Tok::Str(_) | Tok::Regex(_)) => false,
     }
 }
 

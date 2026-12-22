@@ -18,6 +18,7 @@ use crate::source::{Pos, Source};
 use crate::version::GitVersion;
 
 mod g31xx;
+mod g32xx;
 mod g34xx;
 mod settings;
 
@@ -211,6 +212,9 @@ pub struct Hit {
     pub fix: Option<&'static str>,
     /// Other places that explain the finding (e.g. the culprit `git init`).
     pub related: Vec<(At, String)>,
+    /// Replaces the rule's default severity for this hit (G3203: error in
+    /// hooks and CI, warning elsewhere). Config overrides still win.
+    pub severity: Option<Severity>,
 }
 
 /// Collects hits of every rule for one file.
@@ -275,6 +279,7 @@ impl Out<'_> {
             minus,
             fix,
             related: Vec::new(),
+            severity: None,
         });
     }
 }
@@ -344,6 +349,9 @@ pub static RULES: &[&dyn Rule] = &[
     &g31xx::G3103,
     &g31xx::G3104,
     &g31xx::G3105,
+    &g32xx::G3201,
+    &g32xx::G3202,
+    &g32xx::G3203,
     &g34xx::G3401,
     &g34xx::G3402,
     &g34xx::G3403,
