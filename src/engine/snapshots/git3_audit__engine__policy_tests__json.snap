@@ -1,12 +1,12 @@
 ---
 source: src/engine/mod.rs
-expression: "crate::report::json::render(&r)"
+expression: json
 ---
 {
   "schema_version": 1,
   "tool": {
     "name": "git3-audit",
-    "version": "0.0.0",
+    "version": "[version]",
     "rules_snapshot": {
       "git_next": "v2.98.0-rc1",
       "breaking_changes_blob": null

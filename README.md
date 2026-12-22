@@ -2,10 +2,44 @@
 
 Find the assumptions in your scripts, CI, hooks and Dockerfiles that Git 3.0 breaks (SHA-256, reftable, `main`, `safe.bareRepository`, removed commands), with fixes that work on the Git versions you support.
 
-**Status: pre-alpha.** No release yet; all 20 rules planned for v0.1 work. To try it from a checkout:
+**Status: pre-alpha.** No release yet; all 20 rules planned for v0.1 work.
+
+## Install
+
+> **Not released yet.** Only the build from source works today. The other commands start working with v0.1.0.
+
+From source, today (Rust 1.90 or later and a C compiler):
 
 ```sh
-cargo run --release -- scan path/to/repo
+cargo install --locked --git https://github.com/jainprateek0603/git3-audit git3-audit
+```
+
+From v0.1.0 on:
+
+```sh
+# crates.io: build from source, or fetch the prebuilt binary
+cargo install --locked git3-audit
+cargo binstall git3-audit
+
+# Linux and macOS, no Rust needed
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/jainprateek0603/git3-audit/releases/latest/download/git3-audit-installer.sh | sh
+```
+
+```powershell
+# Windows, no Rust needed
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/jainprateek0603/git3-audit/releases/latest/download/git3-audit-installer.ps1 | iex"
+```
+
+Prebuilt binaries: Linux x86_64 (glibc and static musl) and aarch64 (glibc), macOS x86_64 and Apple silicon, Windows x86_64. Each archive has a `.sha256` file and a GitHub attestation:
+
+```sh
+gh attestation verify git3-audit-x86_64-unknown-linux-gnu.tar.xz --repo jainprateek0603/git3-audit
+```
+
+## Use
+
+```sh
+git3-audit scan path/to/repo
 ```
 
 The scan is offline and never runs git or any code from the repository. It exits 1 when it finds errors (`--fail-on` changes the level).

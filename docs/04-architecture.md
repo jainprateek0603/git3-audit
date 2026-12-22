@@ -467,7 +467,7 @@ sequenceDiagram
 - **Release pipeline:**
   - cargo-dist 0.34 targets: `x86_64/aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `x86_64/aarch64-apple-darwin`, `x86_64-pc-windows-msvc`;
   - shell and PowerShell installers, sha256 files;
-  - **artifact attestations** (`actions/attest-build-provenance` v4; check dist's built-in option in Phase 0);
+  - **artifact attestations** (dist's built-in option, `actions/attest` v4, in the tag-only host job, so installers and checksums are covered too);
   - immutable releases; crates.io publish; `cargo binstall` metadata;
   - optional `ghcr.io/<owner>/git3-audit` (static musl, `FROM scratch`).
 - **pre-commit:** `.pre-commit-hooks.yaml` (`language: rust`, `entry: git3-audit scan`, `pass_filenames: true`).

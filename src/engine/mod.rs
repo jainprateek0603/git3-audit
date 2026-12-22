@@ -595,7 +595,12 @@ mod policy_tests {
         let dir = fixture();
         let r = run(&dir, "", None);
         insta::assert_snapshot!("human", crate::report::human::render(&r, false));
-        insta::assert_snapshot!("json", crate::report::json::render(&r));
+        // The version is masked, so a version bump leaves the snapshot alone.
+        let json = crate::report::json::render(&r).replace(
+            concat!("\"version\": \"", env!("CARGO_PKG_VERSION"), "\""),
+            "\"version\": \"[version]\"",
+        );
+        insta::assert_snapshot!("json", json);
     }
 
     #[test]
