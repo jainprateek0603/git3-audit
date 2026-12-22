@@ -444,6 +444,18 @@ fn collect(
                     }
                 }
             }
+            "binary_expression" => {
+                if let Some(op) = n.child_by_field_name("operator")
+                    && op.kind() == "=~"
+                    && let Some(re) = n.child_by_field_name("right")
+                {
+                    st.tests.push(TestOp {
+                        op: "=~".into(),
+                        target: word(re, src),
+                        degraded: n.has_error(),
+                    });
+                }
+            }
             "unary_expression" => {
                 if let Some(op) = n.child_by_field_name("operator")
                     && op.kind() == "test_operator"

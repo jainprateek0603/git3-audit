@@ -1,0 +1,287 @@
+//! G36xx: bare repository discovery. Git 3.0 sets
+//! `safe.bareRepository=explicit`: a git command run inside a bare
+//! repository fails unless the repository is named (`--git-dir`, `GIT_DIR`).
+//!
+//! Sequence rule over unit events: the effective directory of each git call
+//! (cwd plus `-C`) is compared with the bare repositories the unit creates,
+//! and with directory names ending in `.git`.
+
+use super::{
+    ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Out, Premise, PremiseStatus, Rule,
+    RuleMeta, Severity, Sink, UnitCtx,
+};
+use crate::analyze::{ConfigScope, Cwd, Event, GitCall};
+
+/// A unit rule that also needs the file (hooks are exempt).
+pub(super) struct BareRule {
+    meta: RuleMeta,
+}
+
+impl Rule for BareRule {
+    fn meta(&self) -> &RuleMeta {
+        &self.meta
+    }
+
+    fn check_unit(&self, file: &FileCtx<'_>, unit: &UnitCtx<'_>, sink: &mut Sink) {
+        check(
+            file,
+            unit,
+            &mut Out {
+                code: self.meta.code,
+                sink,
+            },
+        );
+    }
+}
+
+const fn fix(id: &'static str, text: &'static str) -> FixTemplate {
+    FixTemplate {
+        id,
+        text,
+        replacement: None,
+        min_git: ALL_GIT,
+    }
+}
+
+/// Hook names Git runs with `GIT_DIR` exported (githooks(5)).
+const HOOKS: &[&str] = &[
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
+
+/// Git exports `GIT_DIR` to hooks, so they never discover.
+fn is_hook(rel: &str) -> bool {
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    let name = parts.pop().unwrap_or(rel);
+    let stem = name.split('.').next().unwrap_or(name);
+    parts
+        .iter()
+        .any(|d| matches!(*d, "hooks" | ".githooks" | "git-hooks" | ".husky"))
+        || (HOOKS.contains(&stem) && !name.ends_with(".yml") && !name.ends_with(".yaml"))
+}
+
+/// Commands that do not look for a repository (probe: G3601 premise).
+fn discovers(g: &GitCall) -> bool {
+    let Some(sub) = g.sub_text() else {
+        return false; // `git --version`, `git -C x` alone
+    };
+    match sub {
+        "init" | "clone" | "version" | "help" => false,
+        "config" => !g.has_flag(&["--global", "--system", "-f", "--file"]),
+        "ls-remote" => !g
+            .positionals(&["--upload-pack", "-o", "--server-option", "--sort"])
+            .first()
+            .and_then(|w| w.text.as_deref())
+            .is_some_and(|u| u.contains(['/', ':', '\\']) || u.starts_with('.')),
+        _ => true,
+    }
+}
+
+/// `-c safe.bareRepository=all` (or a dynamic value) allows it.
+fn allows(v: Option<Option<&str>>) -> bool {
+    v.is_some_and(|v| v.is_none_or(|v| v.eq_ignore_ascii_case("all")))
+}
+
+/// Names the repository explicitly or allows bare discovery.
+fn explicit(g: &GitCall) -> bool {
+    g.globals.git_dir.is_some()
+        || g.globals.bare
+        || g.env_value("GIT_DIR").is_some()
+        || allows(g.config("safe.bareRepository"))
+}
+
+fn last_dir(d: &Cwd) -> Option<&str> {
+    match d {
+        Cwd::Known(p) => p.rsplit('/').next().filter(|s| !s.is_empty()),
+        Cwd::Unknown => None,
+    }
+}
+
+fn check(file: &FileCtx<'_>, u: &UnitCtx<'_>, out: &mut Out<'_>) {
+    if is_hook(file.rel) {
+        return;
+    }
+    // (dir, bare, region, span) of repositories created in the unit
+    let mut repos: Vec<(Cwd, bool, usize, std::ops::Range<usize>)> = Vec::new();
+    let mut git_dir_exported = false;
+    let mut allowed = false;
+    let mut region = usize::MAX;
+    for e in &u.facts.events {
+        if e.region != region {
+            region = e.region;
+            if u.unit.regions[region].new_session {
+                git_dir_exported = false;
+            }
+        }
+        match &e.event {
+            Event::Init { repo, bare, .. } => {
+                repos.push((repo.clone(), *bare, e.region, e.span.clone()));
+                continue;
+            }
+            Event::Clone {
+                repo, bare, mirror, ..
+            } => {
+                repos.push((repo.clone(), *bare || *mirror, e.region, e.span.clone()));
+                continue;
+            }
+            Event::EnvSet { key, .. } if key == "GIT_DIR" => git_dir_exported = true,
+            Event::ConfigSet {
+                key: Some(k),
+                value,
+                scope: ConfigScope::Global | ConfigScope::System,
+            } if k == "safe.barerepository" => allowed = allows(Some(value.as_deref())),
+            _ => {}
+        }
+        let Some(g) = e.git.map(|i| &u.facts.regions[e.region].git_calls[i]) else {
+            continue;
+        };
+        if git_dir_exported || allowed || explicit(g) || !discovers(g) {
+            continue;
+        }
+        let created = repos
+            .iter()
+            .rev()
+            .find(|(d, ..)| e.cwd.inside(d) == Some(true));
+        let (minus, related) = match created {
+            Some((_, false, ..)) => continue,
+            Some((_, true, r, span)) => (
+                0,
+                vec![(
+                    At::Region {
+                        region: *r,
+                        span: span.clone(),
+                    },
+                    "the bare repository is created here".to_string(),
+                )],
+            ),
+            None => match last_dir(&e.cwd) {
+                Some(n) if n.len() > 4 && n.ends_with(".git") => (1, Vec::new()),
+                _ => continue,
+            },
+        };
+        let Cwd::Known(dir) = &e.cwd else { continue };
+        let minus = minus + u8::from(g.dynamic_exe) + u8::from(g.globals.unknown);
+        out.sink.push(Hit {
+            code: out.code,
+            at: At::Region {
+                region: e.region,
+                span: g.span.clone(),
+            },
+            message: format!(
+                "runs inside the bare repository `{dir}` without naming it; Git 3.0 \
+                 (`safe.bareRepository=explicit`) refuses to discover bare repositories"
+            ),
+            minus,
+            fix: None,
+            related,
+            severity: None,
+        });
+    }
+}
+
+pub(super) static G3601: BareRule = BareRule {
+    meta: RuleMeta {
+        code: "G3601",
+        slug: "bare-repo-implicit-discovery",
+        title: "git command inside a bare repository without naming it",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Error,
+        confidence: Confidence::High,
+        fixes: &[
+            fix(
+                "git-dir",
+                "name the repository: `git --git-dir=X <cmd>` or `GIT_DIR=X git <cmd>`",
+            ),
+            fix(
+                "allow",
+                "for trusted repositories only: `git -c safe.bareRepository=all -C X <cmd>` (ignored before 2.38, where discovery is allowed anyway)",
+            ),
+        ],
+        premise: Premise::Script,
+        examples: &[
+            Example::fires(
+                "a.sh",
+                "git init --bare srv.git\ngit -C srv.git config receive.denyNonFastForwards true\n",
+            ),
+            Example::fires(
+                "a.sh",
+                "git clone --mirror \"$URL\" m.git\ncd m.git && git remote update --prune\n",
+            ),
+            Example::fires("a.sh", "cd /srv/git/app.git\ngit log --oneline -5\n"),
+            Example::fires(
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: git init --bare fixture.git && git -C fixture.git symbolic-ref HEAD refs/heads/main\n",
+            ),
+            Example::silent(
+                "a.sh",
+                "git init --bare srv.git\ngit --git-dir=srv.git config receive.denyNonFastForwards true\n",
+            ),
+            Example::silent("a.sh", "cd srv.git && GIT_DIR=. git log\n"),
+            Example::silent(
+                "a.sh",
+                "git config --global safe.bareRepository all\ngit -C srv.git log\n",
+            ),
+            Example::silent(
+                "a.sh",
+                "cd srv.git && git init -q ../n && git ls-remote ../src\n",
+            ),
+            Example::silent("hooks/post-receive", "cd /srv/site.git && git log -1\n"),
+            Example::silent("a.sh", "git clone \"$URL\" app.git && git -C app.git log\n"),
+            Example::silent("a.sh", "git -C repo/.git log\n"),
+        ],
+    },
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hooks_are_recognised() {
+        assert!(is_hook("hooks/post-receive"));
+        assert!(is_hook(".husky/pre-commit"));
+        assert!(is_hook("deploy/update"));
+        assert!(!is_hook("scripts/deploy.sh"));
+    }
+
+    #[test]
+    fn created_bare_repo_is_high_with_related() {
+        let f = crate::engine::scan_text("a.sh", "git init --bare b.git\ncd b.git\ngit gc\n");
+        let f: Vec<_> = f.iter().filter(|f| f.code == "G3601").collect();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].confidence, Confidence::High);
+        assert_eq!(f[0].start.line, 3);
+        assert_eq!(f[0].related[0].start.line, 1);
+        let f = crate::engine::scan_text("a.sh", "git -C x.git gc\n");
+        let f: Vec<_> = f.iter().filter(|f| f.code == "G3601").collect();
+        assert_eq!(f[0].confidence, Confidence::Medium);
+        let f = crate::engine::scan_text("a.sh", "export GIT_DIR=b.git\ngit -C b.git gc\n");
+        assert!(f.iter().all(|f| f.code != "G3601"));
+    }
+}

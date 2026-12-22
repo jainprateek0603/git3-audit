@@ -19,7 +19,9 @@ use crate::version::GitVersion;
 
 mod g31xx;
 mod g32xx;
+mod g33xx;
 mod g34xx;
+mod g36xx;
 mod settings;
 
 /// Impact if the finding is true. Ordered: `Note < Warning < Error`.
@@ -352,6 +354,7 @@ pub static RULES: &[&dyn Rule] = &[
     &g32xx::G3201,
     &g32xx::G3202,
     &g32xx::G3203,
+    &g33xx::G3301,
     &g34xx::G3401,
     &g34xx::G3402,
     &g34xx::G3403,
@@ -359,6 +362,7 @@ pub static RULES: &[&dyn Rule] = &[
     &g34xx::G3405,
     &g34xx::G3406,
     &g34xx::G3407,
+    &g36xx::G3601,
 ];
 
 /// Look a rule up by code or slug (case-insensitive code).

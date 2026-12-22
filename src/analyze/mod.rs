@@ -21,8 +21,8 @@ mod lex;
 pub mod paths;
 mod sh;
 
-pub use access::{AccessMode, AccessVia, FileAccess};
-pub use events::{Cwd, Event, EventAt, Pins, unit_events};
+pub use access::{AccessMode, AccessVia, FileAccess, program};
+pub use events::{ConfigScope, Cwd, Event, EventAt, Pins, unit_events};
 pub use git::{ConfigPair, GitCall, GitGlobals, Via, norm_key};
 pub use paths::PathExpr;
 
@@ -88,6 +88,8 @@ pub struct Facts {
     pub commands: Vec<CommandCall>,
     pub git_calls: Vec<GitCall>,
     pub accesses: Vec<FileAccess>,
+    /// Right-hand operands of `[[ x =~ re ]]` (patterns, for G32xx).
+    pub matches: Vec<Word>,
     pub quality: ParseQuality,
 }
 
@@ -161,9 +163,13 @@ pub fn analyze_region(region: &Region) -> Facts {
     facts
         .accesses
         .extend(redirects.into_iter().filter_map(access::from_redirect));
-    facts
-        .accesses
-        .extend(tests.into_iter().map(access::from_test));
+    for t in tests {
+        if t.op == "=~" {
+            facts.matches.push(t.target);
+        } else {
+            facts.accesses.extend(access::from_test(t));
+        }
+    }
     facts.accesses.sort_by_key(|a| a.span.start);
     facts.commands = commands;
     facts

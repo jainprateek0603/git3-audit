@@ -241,7 +241,12 @@ fn has_opt(args: &[Word], pred: impl Fn(&str) -> bool) -> bool {
         .any(pred)
 }
 
-pub(super) fn from_command(c: &CommandCall) -> Vec<FileAccess> {
+/// Name of the program a command runs (basename, past `sudo`, `command`,
+/// `exec`, …) and its arguments. `None` when the name is dynamic.
+pub fn program(c: &CommandCall) -> Option<(&str, &[Word])> {
+    if c.declaration {
+        return None;
+    }
     let mut argv: &[Word] = &c.argv;
     while let Some(first) = argv.first().and_then(|w| w.text.as_deref())
         && WRAPPERS.contains(&first)
@@ -255,14 +260,17 @@ pub(super) fn from_command(c: &CommandCall) -> Vec<FileAccess> {
             argv = &argv[1..];
         }
     }
-    let Some(name) = argv.first().and_then(|w| w.text.as_deref()) else {
+    let name = argv.first()?.text.as_deref()?;
+    Some((name.rsplit('/').next().unwrap_or(name), &argv[1..]))
+}
+
+pub(super) fn from_command(c: &CommandCall) -> Vec<FileAccess> {
+    let Some((name, args)) = program(c) else {
         return Vec::new();
     };
-    let name = name.rsplit('/').next().unwrap_or(name);
     let Some(spec) = TABLE.iter().find(|s| s.names.contains(&name)) else {
         return Vec::new();
     };
-    let args = &argv[1..];
     let d = c.degraded;
     let ops = operands(args, spec.takes_value);
     let all = |mode| -> Vec<FileAccess> {
@@ -373,13 +381,17 @@ pub(super) fn from_redirect(r: Redirect) -> Option<FileAccess> {
     Some(access(&r.target, mode, AccessVia::Redirect, r.degraded))
 }
 
-pub(super) fn from_test(t: TestOp) -> FileAccess {
+/// `None` for `[[ x =~ re ]]`, which reads no file.
+pub(super) fn from_test(t: TestOp) -> Option<FileAccess> {
+    if t.op == "=~" {
+        return None;
+    }
     let mode = if EXISTS_OPS.contains(&t.op.as_str()) {
         AccessMode::Exists
     } else {
         AccessMode::Read
     };
-    access(&t.target, mode, AccessVia::Test, t.degraded)
+    Some(access(&t.target, mode, AccessVia::Test, t.degraded))
 }
 
 #[cfg(test)]

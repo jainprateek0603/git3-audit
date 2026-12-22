@@ -398,7 +398,7 @@ impl<'a> Code<'a> {
         let more = redirects
             .into_iter()
             .filter_map(access::from_redirect)
-            .chain(tests.into_iter().map(access::from_test));
+            .chain(tests.into_iter().filter_map(access::from_test));
         accesses.extend(more.map(|mut a| {
             place(&mut a.span);
             a

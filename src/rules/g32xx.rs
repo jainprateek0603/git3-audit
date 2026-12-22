@@ -2,18 +2,23 @@
 //! are 64 hex digits, and whose well-known IDs (null, empty tree, empty
 //! blob) differ from SHA-1's.
 //!
-//! Literal rules: they read string and regex literals in source code, and
-//! the text outside comments everywhere else (shell words, YAML scalars,
-//! Dockerfile instructions, gitconfig values).
+//! Literal rules. They read string and regex literals in source code, and
+//! the text outside comments of YAML scalars, Dockerfiles and gitconfig.
+//! In shell (scripts, `run:` steps, `RUN`, recipes) the pattern rules
+//! G3201/G3202 read only the arguments of `grep`/`egrep`/`sed`/`awk`/`perl`
+//! and the right side of `[[ x =~ re ]]`, so `echo '[0-9a-f]{40}'` stays
+//! silent. G3203 reads all shell text outside comments: its IDs are values,
+//! compared with `[`, `case` and `git` arguments in hooks and CI.
 
 use std::ops::Range;
 
 use super::{
     ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Premise, PremiseStatus, Rule,
-    RuleMeta, Severity, Sink,
+    RuleMeta, Severity, Sink, UnitCtx,
 };
-use crate::analyze::code_literals;
+use crate::analyze::{CommandCall, code_literals, program};
 use crate::classify::{CodeLang, FileKind};
+use crate::extract::{Lang, extract};
 
 const fn fix(id: &'static str, text: &'static str) -> FixTemplate {
     FixTemplate {
@@ -24,22 +29,13 @@ const fn fix(id: &'static str, text: &'static str) -> FixTemplate {
     }
 }
 
-/// Text a literal rule reads, and where it is in the file.
-struct Piece<'a> {
-    text: &'a str,
-    /// File offset of `text[0]`, when `text` is the file's bytes.
-    base: Option<usize>,
-    /// Reported when `base` is `None` (a string whose escapes changed it).
-    span: Range<usize>,
-}
+/// Programs whose arguments are patterns (spec: G32xx literal rules).
+const PATTERN_PROGRAMS: &[&str] = &[
+    "grep", "egrep", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
+];
 
-impl Piece<'_> {
-    fn at(&self, r: Range<usize>) -> At {
-        At::File(match self.base {
-            Some(b) => b + r.start..b + r.end,
-            None => self.span.clone(),
-        })
-    }
+fn is_shell(lang: Lang) -> bool {
+    matches!(lang, Lang::Sh | Lang::Pwsh | Lang::Cmd)
 }
 
 /// A rule over the literal text of one file.
@@ -48,16 +44,49 @@ pub(super) struct LiteralRule {
     /// Cheap whole-file test: skip the file unless one of these occurs
     /// (ASCII case-insensitive).
     needles: &'static [&'static str],
-    check: fn(&FileCtx<'_>, &Piece<'_>, &mut Vec<Found>),
+    /// Shell is read only through pattern arguments (G3201/G3202), not as
+    /// raw text (G3203).
+    patterns_only: bool,
+    check: fn(&FileCtx<'_>, &str, &mut Vec<Found>),
 }
 
-/// A match inside one piece.
+/// A match inside one piece of text.
 struct Found {
     range: Range<usize>,
     message: String,
     minus: u8,
     fix: Option<&'static str>,
     severity: Option<Severity>,
+}
+
+impl LiteralRule {
+    fn wanted(&self, text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        self.needles.iter().any(|n| lower.contains(n))
+    }
+
+    /// Run the check on `text` and place each match with `at`.
+    fn run(
+        &self,
+        file: &FileCtx<'_>,
+        text: &str,
+        sink: &mut Sink,
+        at: impl Fn(Range<usize>) -> At,
+    ) {
+        let mut found = Vec::new();
+        (self.check)(file, text, &mut found);
+        for f in found {
+            sink.push(Hit {
+                code: self.meta.code,
+                at: at(f.range),
+                message: f.message,
+                minus: f.minus,
+                fix: f.fix,
+                related: Vec::new(),
+                severity: f.severity,
+            });
+        }
+    }
 }
 
 impl Rule for LiteralRule {
@@ -67,47 +96,103 @@ impl Rule for LiteralRule {
 
     fn check_file(&self, file: &FileCtx<'_>, sink: &mut Sink) {
         let text = &file.source.text;
-        let lower = text.to_ascii_lowercase();
-        if !self.needles.iter().any(|n| lower.contains(n)) {
+        if !self.wanted(text) {
             return;
         }
-        let mut found = Vec::new();
-        let mut each = |p: &Piece<'_>| {
-            (self.check)(file, p, &mut found);
-            for f in found.drain(..) {
-                sink.push(Hit {
-                    code: self.meta.code,
-                    at: p.at(f.range),
-                    message: f.message,
-                    minus: f.minus,
-                    fix: f.fix,
-                    related: Vec::new(),
-                    severity: f.severity,
-                });
-            }
-        };
         match file.kind {
             FileKind::Code(lang) => {
                 for l in code_literals(lang, text) {
-                    each(&Piece {
-                        text: &l.text,
-                        base: l.base,
-                        span: l.span,
+                    self.run(file, &l.text, sink, |r| {
+                        At::File(match l.base {
+                            Some(b) => b + r.start..b + r.end,
+                            None => l.span.clone(),
+                        })
                     });
                 }
             }
             FileKind::Docs => {}
             kind => {
-                for r in uncommented(text, kind == FileKind::GitConfig) {
-                    each(&Piece {
-                        text: &text[r.clone()],
-                        base: Some(r.start),
-                        span: r,
-                    });
+                // Shell regions are read by `check_unit` instead.
+                let shell: Vec<Range<usize>> = if self.patterns_only {
+                    extract(kind, file.source)
+                        .regions()
+                        .filter(|r| is_shell(r.lang))
+                        .map(|r| r.map.to_file_range(0..r.text.len()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                for line in uncommented(text, kind == FileKind::GitConfig) {
+                    for r in outside(line, &shell) {
+                        let base = r.start;
+                        self.run(file, &text[r], sink, |m| {
+                            At::File(base + m.start..base + m.end)
+                        });
+                    }
                 }
             }
         }
     }
+
+    fn check_unit(&self, file: &FileCtx<'_>, unit: &UnitCtx<'_>, sink: &mut Sink) {
+        if !self.patterns_only || matches!(file.kind, FileKind::Code(_) | FileKind::Docs) {
+            return;
+        }
+        for (i, (region, facts)) in unit
+            .unit
+            .regions
+            .iter()
+            .zip(&unit.facts.regions)
+            .enumerate()
+        {
+            if !is_shell(region.lang) || !self.wanted(&region.text) {
+                continue;
+            }
+            let pieces = facts
+                .commands
+                .iter()
+                .filter_map(pattern_args)
+                .chain(facts.matches.iter().map(|w| w.span.clone()));
+            for span in pieces {
+                let Some(text) = region.text.get(span.clone()) else {
+                    continue;
+                };
+                self.run(file, text, sink, |m| At::Region {
+                    region: i,
+                    span: span.start + m.start..span.start + m.end,
+                });
+            }
+        }
+    }
+}
+
+/// Region bytes from the first to the last argument of a pattern program.
+fn pattern_args(c: &CommandCall) -> Option<Range<usize>> {
+    let (name, args) = program(c)?;
+    if !PATTERN_PROGRAMS.contains(&name) {
+        return None;
+    }
+    Some(args.first()?.span.start..args.last()?.span.end)
+}
+
+/// Parts of `r` outside every range of `holes`.
+fn outside(r: Range<usize>, holes: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = vec![r];
+    for h in holes {
+        out = out
+            .into_iter()
+            .flat_map(|p| {
+                if h.end <= p.start || h.start >= p.end {
+                    return vec![p];
+                }
+                [p.start..h.start.max(p.start), h.end.min(p.end)..p.end]
+                    .into_iter()
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .collect();
+    }
+    out
 }
 
 /// Per line, the part before a `#` comment (`;` too in gitconfig). A `#`
@@ -293,6 +378,11 @@ pub(super) static G3201: LiteralRule = LiteralRule {
                 ".github/workflows/ci.yml",
                 "on: push\njobs:\n  a:\n    steps:\n      - run: echo \"$SHA\" | grep -qE '^[0-9A-Fa-f]{40}$'\n",
             ),
+            Example::fires("a.sh", "perl -ne 'print if /^[0-9a-f]{40}$/' refs\n"),
+            Example::fires(
+                ".github/workflows/ci.yml",
+                "on: push\nenv:\n  OID_RE: '^[0-9a-f]{40}$'\njobs:\n  a:\n    steps:\n      - run: true\n",
+            ),
             Example::silent("a.py", "OID = re.compile(r\"^[0-9a-f]{40,64}$\")\n"),
             Example::silent(
                 "a.py",
@@ -308,16 +398,22 @@ pub(super) static G3201: LiteralRule = LiteralRule {
             ),
             Example::silent("a.py", "PHONE = re.compile(r\"^[0-9]{40}$\")\n"),
             Example::silent("a.py", "# git ids look like [0-9a-f]{40}\nx = 1\n"),
+            Example::silent("a.sh", "echo '[0-9a-f]{40}'\n"),
+            Example::silent(
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  a:\n    steps:\n      - run: echo 'ids match [0-9a-f]{40}' > note.txt\n",
+            ),
         ],
     },
     needles: &["{40"],
-    check: |file, p, out| {
-        let runs = hex_runs(p.text, is_ruby(file.kind));
+    patterns_only: true,
+    check: |file, t, out| {
+        let runs = hex_runs(t, is_ruby(file.kind));
         if admits_64(&runs) {
             return;
         }
         for r in runs.into_iter().filter(|r| r.lo == 40 && r.hi == Some(40)) {
-            let pat = &p.text[r.range.clone()];
+            let pat = &t[r.range.clone()];
             out.push(Found {
                 message: format!(
                     "`{pat}` matches only SHA-1 object IDs; SHA-256 IDs (the Git 3.0 default) have 64 hex digits"
@@ -348,7 +444,8 @@ pub(super) static G3202: LiteralRule = LiteralRule {
             Example::fires("a.py", "REV = re.compile(r\"\\b[0-9a-f]{7,40}\\b\")\n"),
             Example::fires("a.js", "const rev = /^[0-9a-fA-F]{4,40}$/;\n"),
             Example::fires("a.sh", "git log --oneline | grep -oE '^[0-9a-f]{7,40}'\n"),
-            Example::fires("a.sh", "expr \"$r\" : '[0-9a-f]\\{7,40\\}$'\n"),
+            Example::fires("a.sh", "sudo sed -n '/^[0-9a-f]\\{7,40\\}$/p' revs\n"),
+            Example::fires("a.sh", "git log | awk '$1 ~ /^[0-9a-f]{7,40}$/'\n"),
             Example::fires("a.py", "REV = \"[0-9a-f]\\\\{7,40\\\\}\"\n"),
             Example::silent("a.py", "REV = re.compile(r\"\\b[0-9a-f]{7,64}\\b\")\n"),
             Example::silent(
@@ -357,16 +454,19 @@ pub(super) static G3202: LiteralRule = LiteralRule {
             ),
             Example::silent("a.py", "N = re.compile(r\"[0-9]{1,40}\")\n"),
             Example::silent("a.sh", "# matches [0-9a-f]{7,40}\ngit log\n"),
+            Example::silent("a.sh", "printf '%s\\n' '[0-9a-f]{7,40}' >> patterns.txt\n"),
+            Example::silent("a.sh", "expr \"$r\" : '[0-9a-f]\\{7,40\\}$'\n"),
         ],
     },
     needles: &[",40}", ",40\\"],
-    check: |file, p, out| {
-        let runs = hex_runs(p.text, is_ruby(file.kind));
+    patterns_only: true,
+    check: |file, t, out| {
+        let runs = hex_runs(t, is_ruby(file.kind));
         if admits_64(&runs) {
             return;
         }
         for r in runs.into_iter().filter(|r| r.lo < 40 && r.hi == Some(40)) {
-            let pat = &p.text[r.range.clone()];
+            let pat = &t[r.range.clone()];
             out.push(Found {
                 message: format!(
                     "`{pat}` rejects full SHA-256 object IDs (64 hex digits, the Git 3.0 default)"
@@ -502,8 +602,9 @@ pub(super) static G3203: LiteralRule = LiteralRule {
         "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
         "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     ],
-    check: |file, p, out| {
-        let lower = p.text.to_ascii_lowercase();
+    patterns_only: false,
+    check: |file, t, out| {
+        let lower = t.to_ascii_lowercase();
         let b = lower.as_bytes();
         let hex = |i: Option<usize>| i.and_then(|i| b.get(i)).is_some_and(u8::is_ascii_hexdigit);
         for w in WELL_KNOWN {
@@ -583,6 +684,31 @@ mod tests {
             sev("hooks/pre-push.py", &format!("git = '{zero}'\n")),
             Some((Severity::Error, Confidence::High))
         );
+    }
+
+    #[test]
+    fn shell_patterns_are_placed_and_limited() {
+        let cols = |path: &str, text: &str| -> Vec<(u32, u32)> {
+            crate::engine::scan_text(path, text)
+                .into_iter()
+                .filter(|f| f.code == "G3201")
+                .map(|f| (f.start.line, f.start.column))
+                .collect()
+        };
+        assert_eq!(
+            cols("a.sh", "[[ $s =~ ^[0-9a-f]{40}$ ]]\necho [0-9a-f]{40}\n"),
+            [(1, 11)]
+        );
+        assert_eq!(
+            cols(
+                ".github/workflows/ci.yml",
+                "on: push\njobs:\n  a:\n    steps:\n      - run: |\n          echo [0-9a-f]{40}\n          grep -x '[0-9a-f]{40}' ids\n"
+            ),
+            [(7, 20)]
+        );
+        // a 64-digit alternative in another argument of the same command
+        assert!(cols("a.sh", "grep -e '^[0-9a-f]{40}$' -e '^[0-9a-f]{64}$' ids\n").is_empty());
+        assert_eq!(outside(0..10, &[2..4, 8..20]), [0..2, 4..8]);
     }
 
     #[test]

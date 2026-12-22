@@ -63,6 +63,21 @@ impl Cwd {
         })
     }
 
+    /// `self` is `repo` or below it: `Some(true/false)` when both are
+    /// known; `None` = maybe. The start dir `""` holds every relative path.
+    pub fn inside(&self, repo: &Cwd) -> Option<bool> {
+        let (Cwd::Known(d), Cwd::Known(r)) = (self, repo) else {
+            return None;
+        };
+        Some(if r.is_empty() {
+            !d.starts_with('/') && !d.starts_with("..") && !d.contains(':')
+        } else {
+            d == r
+                || d.strip_prefix(r.as_str())
+                    .is_some_and(|rest| rest.starts_with('/') || r.ends_with('/'))
+        })
+    }
+
     /// `Some(true/false)` when both are known; `None` = maybe.
     pub fn same(&self, other: &Cwd) -> Option<bool> {
         match (self, other) {
@@ -141,6 +156,9 @@ pub enum Event {
         key: String,
         value: Option<String>,
     },
+    /// Any other git call (`log`, `rev-parse`, `config --get`, …); rules
+    /// read it through [`EventAt::git`].
+    Git,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +170,8 @@ pub struct EventAt {
     pub cwd: Cwd,
     pub degraded: bool,
     pub event: Event,
+    /// Index of the `GitCall` in the region's facts, for events from git.
+    pub git: Option<usize>,
 }
 
 const OBJECT_FORMAT_KEYS: &[&str] = &["init.defaultobjectformat"];
@@ -201,12 +221,36 @@ pub fn unit_events(unit: &Unit, facts: &[Facts]) -> Vec<EventAt> {
             st.env.clear();
         }
         let degraded_region = region.degraded || region.approx;
-        let mut git_by_cmd: HashMap<usize, &GitCall> = HashMap::new();
-        for g in &f.git_calls {
-            git_by_cmd.insert(g.command, g);
+        let mut git_by_cmd: HashMap<usize, (usize, &GitCall)> = HashMap::new();
+        for (gi, g) in f.git_calls.iter().enumerate() {
+            git_by_cmd.insert(g.command, (gi, g));
         }
         for (ci, c) in f.commands.iter().enumerate() {
             let cwd = st.cwd(&c.scopes);
+            if let Some(&(gi, g)) = git_by_cmd.get(&ci) {
+                let mut dir = cwd.clone();
+                for d in &g.globals.dirs {
+                    dir = dir.join(d);
+                }
+                let e = git_event(g, &dir, &st).unwrap_or(Event::Git);
+                if let Event::ConfigSet {
+                    key: Some(k),
+                    value,
+                    scope: ConfigScope::Global | ConfigScope::System,
+                } = &e
+                {
+                    st.config.insert(k.clone(), value.clone());
+                }
+                out.push(EventAt {
+                    region: ri,
+                    span: g.span.clone(),
+                    cwd: dir,
+                    degraded: g.degraded || degraded_region,
+                    event: e,
+                    git: Some(gi),
+                });
+                continue;
+            }
             let mut emit = |cwd: Cwd, span: Span, degraded: bool, event: Event| {
                 out.push(EventAt {
                     region: ri,
@@ -214,26 +258,9 @@ pub fn unit_events(unit: &Unit, facts: &[Facts]) -> Vec<EventAt> {
                     cwd,
                     degraded: degraded || degraded_region,
                     event,
+                    git: None,
                 });
             };
-            if let Some(g) = git_by_cmd.get(&ci) {
-                let mut dir = cwd.clone();
-                for d in &g.globals.dirs {
-                    dir = dir.join(d);
-                }
-                if let Some(e) = git_event(g, &dir, &st) {
-                    if let Event::ConfigSet {
-                        key: Some(k),
-                        value,
-                        scope: ConfigScope::Global | ConfigScope::System,
-                    } = &e
-                    {
-                        st.config.insert(k.clone(), value.clone());
-                    }
-                    emit(dir, g.span.clone(), g.degraded, e);
-                }
-                continue;
-            }
             shell_event(c, cwd, &mut st, &mut emit);
         }
     }
@@ -704,7 +731,11 @@ mod tests {
              git fetch --depth 1 origin main\n",
             true,
         )]);
-        let kinds: Vec<String> = ev.iter().map(|e| format!("{:?}", e.event)).collect();
+        let kinds: Vec<String> = ev
+            .iter()
+            .filter(|e| e.event != Event::Git)
+            .map(|e| format!("{:?}", e.event))
+            .collect();
         assert!(
             kinds[0].contains("repo: Known(\"r.git\"), bare: true"),
             "{}",
@@ -719,7 +750,13 @@ mod tests {
             kinds[6],
             "Fetch { remote: Some(\"origin\"), refspecs: [\"main\"] }"
         );
-        assert_eq!(ev.len(), 7);
+        assert_eq!(kinds.len(), 7);
+        assert_eq!(
+            ev.len(),
+            9,
+            "branch -d and config --get are plain git events"
+        );
+        assert!(ev.iter().all(|e| e.git.is_some()));
     }
 
     #[test]
@@ -734,5 +771,11 @@ mod tests {
         );
         assert_eq!(c.join_str("~/x"), Cwd::Unknown);
         assert_eq!(Cwd::Unknown.same(&c), None);
+        let k = |s: &str| Cwd::Known(s.into());
+        assert_eq!(k("site/sub").inside(&k("site")), Some(true));
+        assert_eq!(k("sites").inside(&k("site")), Some(false));
+        assert_eq!(k("a").inside(&c), Some(true));
+        assert_eq!(k("/tmp").inside(&c), Some(false));
+        assert_eq!(k("a").inside(&Cwd::Unknown), None);
     }
 }
