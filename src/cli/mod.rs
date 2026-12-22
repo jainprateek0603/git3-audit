@@ -44,10 +44,17 @@ pub struct ScanArgs {
     /// Root of the tree to scan.
     #[arg(default_value = ".")]
     pub path: PathBuf,
-    /// Report sink, repeatable: human or json, optionally `=<file>`
+    /// Report sink, repeatable: human, json or sarif, optionally `=<file>`
     /// (default: human to stdout).
     #[arg(long = "report", value_name = "FMT[=PATH]")]
     pub reports: Vec<Sink>,
+    /// Category of the SARIF report: keeps several uploads for one commit apart.
+    #[arg(long, value_name = "NAME", value_parser = category)]
+    pub sarif_category: Option<String>,
+    /// Also write suppressed findings to the SARIF report. GitHub shows them
+    /// as open alerts, so leave this off for uploads to code scanning.
+    #[arg(long)]
+    pub sarif_suppressed: bool,
     /// Exit 1 on findings at or above this severity: error, warning, note, never.
     #[arg(long, value_name = "LEVEL")]
     pub fail_on: Option<FailOn>,
@@ -66,6 +73,15 @@ pub struct ScanArgs {
     /// Ignore `git3-audit: ignore[…]` comments (audits of untrusted changes).
     #[arg(long)]
     pub no_inline_ignores: bool,
+}
+
+fn category(s: &str) -> Result<String, String> {
+    if s.trim_matches(|c: char| c == '/' || c.is_whitespace())
+        .is_empty()
+    {
+        return Err("the category is empty".into());
+    }
+    Ok(s.to_string())
 }
 
 #[cfg(test)]
@@ -106,6 +122,7 @@ mod tests {
         assert_eq!(a.min_git, Some(GitVersion::new(2, 28, 0)));
         assert!(a.no_inline_ignores);
         assert!(Cli::try_parse_from(["git3-audit", "scan", "--fail-on", "x"]).is_err());
+        assert!(Cli::try_parse_from(["git3-audit", "scan", "--sarif-category", "/"]).is_err());
         assert!(
             Cli::try_parse_from(["git3-audit", "scan", "--config", "a", "--no-config"]).is_err()
         );

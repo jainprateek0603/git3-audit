@@ -47,6 +47,26 @@ pub struct FileCandidate {
     pub len: u64,
 }
 
+/// `root` relative to the repository that contains it: empty, or a path with
+/// `/` separators that ends in one. The repository root is the nearest folder
+/// with a `.git` entry; without one, `root` counts as the repository.
+pub fn path_in_repo(root: &Path) -> String {
+    let Ok(abs) = root.canonicalize() else {
+        return String::new();
+    };
+    let Some(top) = abs
+        .ancestors()
+        .find(|d| d.join(".git").symlink_metadata().is_ok())
+    else {
+        return String::new();
+    };
+    abs.strip_prefix(top)
+        .into_iter()
+        .flat_map(Path::components)
+        .map(|c| format!("{}/", c.as_os_str().to_string_lossy()))
+        .collect()
+}
+
 /// Facts about the tree itself, not about one file's text.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TreeFact {

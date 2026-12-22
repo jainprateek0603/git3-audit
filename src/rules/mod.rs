@@ -452,6 +452,8 @@ pub struct Snippet {
 pub struct Related {
     pub path: String,
     pub start: Pos,
+    /// Exclusive.
+    pub end: Pos,
     pub message: String,
 }
 

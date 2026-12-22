@@ -42,12 +42,19 @@ impl Ids {
     }
 }
 
+/// What one directive ignores, and the text after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ignore {
+    pub ids: Ids,
+    pub reason: Option<String>,
+}
+
 /// Directives of one file.
 #[derive(Debug, Default)]
 pub struct Directives {
     /// 1-based line → directives covering it.
-    lines: BTreeMap<u32, Vec<Ids>>,
-    file: Vec<Ids>,
+    lines: BTreeMap<u32, Vec<Ignore>>,
+    file: Vec<Ignore>,
     pub diags: Vec<Diag>,
 }
 
@@ -70,7 +77,7 @@ impl Directives {
                     message: format!("line {n}: {msg}"),
                 }),
                 Ok(d) => {
-                    if d.ids == Ids::All {
+                    if d.ignore.ids == Ids::All {
                         out.diags.push(Diag {
                             code: "blanket-ignore",
                             message: format!(
@@ -80,7 +87,7 @@ impl Directives {
                     }
                     if d.file {
                         if line < FILE_DIRECTIVE_LINES {
-                            out.file.push(d.ids);
+                            out.file.push(d.ignore);
                         } else {
                             out.diags.push(Diag {
                                 code: "bad-directive",
@@ -92,27 +99,32 @@ impl Directives {
                         continue;
                     }
                     if d.alone {
-                        out.lines.entry(n + 1).or_default().push(d.ids.clone());
+                        out.lines.entry(n + 1).or_default().push(d.ignore.clone());
                     }
-                    out.lines.entry(n).or_default().push(d.ids);
+                    out.lines.entry(n).or_default().push(d.ignore);
                 }
             }
         }
         out
     }
 
+    /// The directive that suppresses a finding of `code`/`slug` starting on
+    /// 1-based `line`.
+    pub fn find(&self, code: &str, slug: &str, line: u32) -> Option<&Ignore> {
+        self.file
+            .iter()
+            .chain(self.lines.get(&line).into_iter().flatten())
+            .find(|d| d.ids.covers(code, slug))
+    }
+
     /// Is a finding of `code`/`slug` starting on 1-based `line` suppressed?
     pub fn covers(&self, code: &str, slug: &str, line: u32) -> bool {
-        self.file.iter().any(|ids| ids.covers(code, slug))
-            || self
-                .lines
-                .get(&line)
-                .is_some_and(|v| v.iter().any(|ids| ids.covers(code, slug)))
+        self.find(code, slug, line).is_some()
     }
 }
 
 struct Found {
-    ids: Ids,
+    ignore: Ignore,
     file: bool,
     /// The comment is the whole line: it also covers the next line.
     alone: bool,
@@ -140,7 +152,7 @@ fn parse_line(text: &str) -> Option<Result<Found, String>> {
             "expected `ignore[…]` or `ignore-file[…]` after `{MARKER}`"
         )));
     };
-    let ids = if let Some(r) = rest.strip_prefix('[') {
+    let (ids, reason) = if let Some(r) = rest.strip_prefix('[') {
         let Some(end) = r.find(']') else {
             return Some(Err("missing `]`".into()));
         };
@@ -149,18 +161,28 @@ fn parse_line(text: &str) -> Option<Result<Found, String>> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        if ids.is_empty() {
+        let ids = if ids.is_empty() {
             Ids::All
         } else {
             Ids::Some(ids)
-        }
+        };
+        (ids, &r[end + 1..])
     } else if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-        Ids::All
+        (Ids::All, rest)
     } else {
         return Some(Err(format!("unexpected text after `{MARKER} ignore`")));
     };
+    let reason = reason.trim_end();
+    let reason = ["-->", "*/"]
+        .iter()
+        .find_map(|end| reason.strip_suffix(end))
+        .unwrap_or(reason)
+        .trim();
     Some(Ok(Found {
-        ids,
+        ignore: Ignore {
+            ids,
+            reason: (!reason.is_empty()).then(|| reason.to_string()),
+        },
         file,
         alone: code_before.is_empty(),
     }))
@@ -204,6 +226,22 @@ mod tests {
         assert!(d.covers("G3405", "refs-file-write", 3));
         assert!(d.covers("g3101", "x", 3), "codes are case-insensitive");
         assert!(d.diags.is_empty(), "{:?}", d.diags);
+    }
+
+    #[test]
+    fn reasons_are_kept() {
+        let reason = |line: &str| dirs(line).find("G3101", "", 1).unwrap().reason.clone();
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            reason("x # git3-audit: ignore[G3101]  old [a] mirror "),
+            some("old [a] mirror")
+        );
+        assert_eq!(
+            reason("<!-- git3-audit: ignore[G3101] docs -->"),
+            some("docs")
+        );
+        assert_eq!(reason("/* git3-audit: ignore[G3101] */"), None);
+        assert_eq!(reason("# git3-audit: ignore all of it"), some("all of it"));
     }
 
     #[test]

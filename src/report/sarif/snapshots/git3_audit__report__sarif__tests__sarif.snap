@@ -1,0 +1,281 @@
+---
+source: src/report/sarif/tests.rs
+expression: "serde_json::to_string_pretty(&v).unwrap()"
+---
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "automationDetails": {
+        "id": "git3/"
+      },
+      "columnKind": "unicodeCodePoints",
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": [
+            {
+              "descriptor": {
+                "id": "yaml-parse"
+              },
+              "level": "note",
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": "sub%20dir/.github/workflows/bad.yml",
+                      "uriBaseId": "%SRCROOT%"
+                    }
+                  }
+                }
+              ],
+              "message": {
+                "text": "YAML parser rejected the file (line 3: invalid indentation); shell keys read line by line"
+              }
+            }
+          ]
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "Root of the scanned repository"
+          }
+        }
+      },
+      "properties": {
+        "belowConfidence": 0,
+        "droppedResults": 0,
+        "filesScanned": 5,
+        "partlyParsed": 1,
+        "rulesOff": 1,
+        "suppressedConfig": 1,
+        "suppressedInline": 1
+      },
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "sub%20dir/.github/workflows/bad.yml",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 25,
+                  "endLine": 5,
+                  "startColumn": 16,
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "`.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable. Fix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`."
+          },
+          "partialFingerprints": {
+            "git3-audit/v1": "305161f6c64c0dab0078a294e1aa1124"
+          },
+          "properties": {
+            "confidence": "medium"
+          },
+          "ruleId": "G3103",
+          "ruleIndex": 2
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "sub%20dir/a%20b/50%25%231.sh",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 27,
+                  "endLine": 2,
+                  "startColumn": 12,
+                  "startLine": 2
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "`git whatchanged` is removed in Git 3.0, and needs `--i-still-use-this` since 2.51. Fix (any Git): `git log --raw --no-merges <options>`."
+          },
+          "partialFingerprints": {
+            "git3-audit/v1": "92056bc71eb79899d649126e69b0e046"
+          },
+          "properties": {
+            "confidence": "high"
+          },
+          "ruleId": "G3401",
+          "ruleIndex": 9
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "sub%20dir/deploy.sh",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 17,
+                  "endLine": 4,
+                  "startColumn": 1,
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "fetches into a repository made by `git init`, which Git 3.0 creates as SHA-256: a SHA-1 remote (most hosted repositories) fails with `mismatched algorithms`. Fix (any Git): clone instead, which adopts the remote's format: `git clone [--depth 1] [--branch X] URL dir`. Related: [the repository is created here without a pinned object format](1)."
+          },
+          "partialFingerprints": {
+            "git3-audit/v1": "bb06ad3dbe162e43d91f5b51b4ca81a6"
+          },
+          "properties": {
+            "confidence": "high"
+          },
+          "relatedLocations": [
+            {
+              "id": 1,
+              "message": {
+                "text": "the repository is created here without a pinned object format"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "sub%20dir/deploy.sh",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 14,
+                  "endLine": 1,
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "ruleId": "G3701",
+          "ruleIndex": 17
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "sub%20dir/legacy/old.sh",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 14,
+                  "endLine": 1,
+                  "startColumn": 5,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "`.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable. Fix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`."
+          },
+          "partialFingerprints": {
+            "git3-audit/v1": "6725a201489e8f67e5ac3ef509be630c"
+          },
+          "properties": {
+            "confidence": "high"
+          },
+          "ruleId": "G3103",
+          "ruleIndex": 2,
+          "suppressions": [
+            {
+              "justification": "removed in Q2",
+              "kind": "external"
+            }
+          ]
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "sub%20dir/ok.sh",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 14,
+                  "endLine": 1,
+                  "startColumn": 5,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "`.git/HEAD` always contains `ref: refs/heads/.invalid` in Git 3.0 repositories: HEAD is kept in reftable. Fix (any Git): branch: `git symbolic-ref -q --short HEAD` (exit 1 when detached); commit: `git rev-parse HEAD`."
+          },
+          "partialFingerprints": {
+            "git3-audit/v1": "80245c4d8be4f075f8b48455f7b0b1f6"
+          },
+          "properties": {
+            "confidence": "high"
+          },
+          "ruleId": "G3103",
+          "ruleIndex": 2,
+          "suppressions": [
+            {
+              "justification": "prints the raw file",
+              "kind": "inSource"
+            }
+          ]
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://github.com/jainprateek0603/git3-audit",
+          "name": "git3-audit",
+          "properties": {
+            "gitNext": "v2.98.0-rc1"
+          },
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "New repositories store refs in the reftable format. Refs and reflogs live in `.git/reftable/`. `.git/refs/heads` is a file, not a directory, and `.git/packed-refs` and `.git/logs/` do not exist, so reading, listing or testing them finds nothing.\n\nScripts that create their repositories with `--ref-format=files` are not reported, and a check for reftable in the same script lowers the confidence. A path built in code whose use is not visible is a warning.\n\nThe `.git/refs` directory itself still exists: `test -d .git/refs` and `mkdir .git/refs` keep working and are not reported."
+              },
+              "help": {
+                "markdown": "[page]",
+                "text": "Finds: reads refs or reflogs as files.\n\nChange in Git 3.0: New repositories store refs in the reftable format. See https://git-scm.com/docs/BreakingChanges#_changes\n\nRefs and reflogs live in `.git/reftable/`. `.git/refs/heads` is a file, not a directory, and `.git/packed-refs` and `.git/logs/` do not exist, so reading, listing or testing them finds nothing.\n\nScripts that create their repositories with `--ref-format=files` are not reported, and a check for reftable in the same script lowers the confidence. A path built in code whose use is not visible is a warning.\n\nThe `.git/refs` directory itself still exists: `test -d .git/refs` and `mkdir .git/refs` keep working and are not reported.\n\nFixes:\n- any Git: `git rev-parse -q --verify refs/heads/<branch>`\n- any Git: test existence with `git show-ref --verify --quiet refs/heads/<branch>`\n- any Git: list with `git for-each-ref --format='%(objectname) %(refname)' refs/heads/`\n- any Git: `git reflog show <ref>` or `git log -g <ref>`\n\nTo ignore one line, end it with the comment `git3-audit: ignore[G3101] <reason>`."
+              },
+              "helpUri": "https://github.com/jainprateek0603/git3-audit/blob/main/docs/rules/G3101.md",
+              "id": "G3101",
+              "name": "refs-file-read",
+              "properties": {
+                "precision": "high",
+                "problem.severity": "error",
+                "tags": [
+                  "git3",
+                  "ref-storage",
+                  "enforced"
+                ]
+              },
+              "shortDescription": {
+                "text": "reads refs or reflogs as files"
+              }
+            }
+          ],
+          "semanticVersion": "[version]"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

@@ -58,7 +58,7 @@ git3-audit/
 │  ├─ rules/                  # mod.rs (registry) · meta.rs · fixes.rs · g31xx_*.rs … g38xx_*.rs
 │  ├─ engine/                 # prefilter (Aho-Corasick), rayon scheduling, catch_unwind, sort
 │  ├─ suppress/               # inline directives · config ignores · baseline
-│  ├─ report/                 # human · json · sarif · github · gitlab · summary
+│  ├─ report/                 # human · json · sarif/ · github · gitlab · summary
 │  ├─ simulate/               # env builder · git probe · runner · compare  (v0.3)
 │  └─ version.rs              # GitVersion + FEATURE_MIN_VERSION table
 ├─ premises/                  # one bash script per rule + fixes/ (real-Git verification)
@@ -382,7 +382,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 |---|---|
 | `human` | annotate-snippets (rustc style), colour via anstream (`NO_COLOR`, `CLICOLOR_FORCE`, TTY). Grouped by file. Each finding shows: what/why, the chosen fix, `explain G3xyy`, and how to ignore. Footer: counts, coverage (files per kind, skipped by reason, degraded parses), suppressed counts, and "0 findings ≠ ready → `git3-audit simulate -- <tests>`" (V20) |
 | `json` | `schema_version: 1`. Contains `tool{name,version,rules_snapshot}`, `summary`, `findings[]{code,slug,severity,confidence,status,path,start{line,column},end,message,snippet,fix{id,text,replacement,min_git},also[],related[],fingerprint}`, `diagnostics[]`. A JSON Schema is published and tested. Frozen at v1.0 |
-| `sarif` | SARIF 2.1.0; mapping below; validated against the vendored official schema in tests |
+| `sarif` | SARIF 2.1.0; mapping below; validated against the vendored official schema ([tests/sarif](../tests/sarif/README.md)) in tests |
 | `github` | `::error\|warning\|notice file=,line=,endLine=,col=,endColumn=,title=::msg` with toolkit escaping. Top 10 per level, severity-sorted, plus a "N more in summary" notice. Full markdown table goes to `$GITHUB_STEP_SUMMARY` (escaped, T7). Untrusted snippets are wrapped in `::stop-commands::<random>` (T6) |
 | `gitlab` | Code Quality JSON (`description, check_name, fingerprint, severity, location.path, location.lines.begin`). error→`major`, warning→`minor`, note→`info` |
 
@@ -390,12 +390,21 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 
 | SARIF field | Value |
 |---|---|
-| `runs[0].tool.driver` | `name`, `semanticVersion`, `informationUri`, `rules[]` = all enabled rules |
+| `runs[0].tool.driver` | `name`, `semanticVersion`, `informationUri`, `rules[]` = all enabled rules, `properties` = rules snapshot |
 | rule | `id`=code, `name`=slug, `shortDescription`=title (≤1024), `fullDescription` (≤1024, truncated), `help.text/markdown`, `helpUri`, `defaultConfiguration.level` |
-| rule `properties` | `tags` (≤10: `git3`, category, change), `precision` (very-high/high/medium/low), `problem.severity` (error/warning/recommendation). **No** `security-severity` |
-| result | `ruleId`, `ruleIndex`, `level`, `message.text` (first sentence = title), `locations[0]` (relative URI, `uriBaseId: "%SRCROOT%"`, `/`, percent-encoded), `region` (1-based; `endColumn` exclusive), `relatedLocations` (e.g. the culprit `git init`), `partialFingerprints` |
-| run | `columnKind: "unicodeCodePoints"`, `originalUriBaseIds`, `automationDetails.id` from `--sarif-category`, `invocations[0]` with notifications |
-| guards | > 25,000 results → keep top by (severity, confidence) and add a truncation notification. Estimated gzip > 10 MB → exit 2 with advice (baseline/exclude) |
+| rule `properties` | `tags` (`git3`, category, status), `precision` = the rule's confidence (high/medium/low), `problem.severity` (error/warning/recommendation). **No** `security-severity` |
+| result | `ruleId`, `ruleIndex`, `level`, `message.text` (what breaks, the fix, a link to each related location), `locations[0]` (URI relative to the repository root, `uriBaseId: "%SRCROOT%"`, `/`, percent-encoded), `region` (1-based; `endColumn` exclusive), `relatedLocations` (e.g. the culprit `git init`), `partialFingerprints`, `properties.confidence` |
+| suppressed result | only with `--sarif-suppressed`: `suppressions[0]` with `kind` `external` (config) or `inSource` (directive) and the reason as `justification`. The counts are always in the run's `properties` |
+| run | `columnKind: "unicodeCodePoints"`, `originalUriBaseIds` (described, no absolute path), `automationDetails.id` = `--sarif-category` + `/`, `invocations[0]` with notifications, `properties` with coverage, suppressed and dropped counts |
+| guards | > 25,000 results or > 10 MB as gzip (measured; 9 MB is the target, the upload action adds fingerprints) → drop suppressed results first, then the least severe, then the least confident. A `github-limits` notification, `properties.droppedResults` and stderr say how many and why. Above 5,000 results a warning says that GitHub shows only the most severe 5,000 |
+
+**SARIF notes (2026-12-22):**
+
+- Limits re-checked on [GitHub's SARIF page](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support): 10 MB gzip, 20 runs, 25,000 results per run (5,000 shown, by severity), 25,000 rules, 100 extensions, 1,000 locations per result (100 kept), 20 tags per rule (10 kept), names ≤ 255 and descriptions ≤ 1,024 characters. Only results and size can be reached; the others are fixed by design or tested.
+- GitHub's list of supported properties has no `suppressions`, so a suppressed result would become an open alert. That is why they are opt-in.
+- GitHub matches alerts by `primaryLocationLineHash` only. The `upload-sarif` action adds it; the REST API does not. Our own key stays for other tools and baselines.
+- The repository root is the nearest folder with a `.git` entry (looked up, never read); without one, the scan root. A finding's fingerprint still uses the path from the scan root.
+- Repository text in a message cannot form a link: `[` and `]` are escaped where `](` occurs. Braces are not doubled as the standard asks for, because no result uses `arguments` and GitHub does not document undoing it.
 
 **Exit codes (`scan`):** 0 = nothing at or above `--fail-on` (default `error`); 1 = findings at or above the threshold; 2 = usage, config or strict-mode I/O error; 3 = internal error.
 

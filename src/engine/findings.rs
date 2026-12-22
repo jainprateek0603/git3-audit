@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::config::Policy;
+use crate::engine::{SuppressedBy, SuppressedFinding};
 use crate::extract::{SpanMap, Unit};
 use crate::rules::{At, Finding, FixTemplate, Hit, Related, Rule, Snippet};
 use crate::source::Source;
@@ -24,6 +25,7 @@ pub(crate) struct Removed {
 
 pub(crate) struct FileFindings {
     pub findings: Vec<Finding>,
+    pub suppressed: Vec<SuppressedFinding>,
     pub removed: Removed,
     pub diags: Vec<crate::extract::Diag>,
 }
@@ -63,10 +65,14 @@ pub(crate) fn finish(
         let related = hit
             .related
             .iter()
-            .map(|(at, message)| Related {
-                path: rel.to_string(),
-                start: src.pos(place(at, unit.map(|u| &units[u]), src).0.start),
-                message: message.clone(),
+            .map(|(at, message)| {
+                let range = place(at, unit.map(|u| &units[u]), src).0;
+                Related {
+                    path: rel.to_string(),
+                    start: src.pos(range.start),
+                    end: src.pos(range.end),
+                    message: message.clone(),
+                }
             })
             .collect();
         all.push(Finding {
@@ -106,15 +112,30 @@ pub(crate) fn finish(
     let had_findings = !all.is_empty();
     let mut removed = Removed::default();
     let mut findings = Vec::with_capacity(all.len());
-    for f in all {
-        if policy.path_ignored(f.code, rel) {
+    let mut suppressed = Vec::new();
+    for finding in all {
+        let f = &finding;
+        if let Some(ignore) = policy.path_ignore(f.code, rel) {
             removed.config += 1;
-        } else if policy.inline_ignores && directives.covers(f.code, f.slug, f.start.line) {
+            suppressed.push(SuppressedFinding {
+                by: SuppressedBy::Config,
+                reason: ignore.reason.clone(),
+                finding,
+            });
+        } else if let Some(d) = directives
+            .find(f.code, f.slug, f.start.line)
+            .filter(|_| policy.inline_ignores)
+        {
             removed.inline += 1;
+            suppressed.push(SuppressedFinding {
+                by: SuppressedBy::Inline,
+                reason: d.reason.clone(),
+                finding,
+            });
         } else if f.confidence < policy.min_confidence {
             removed.below_confidence += 1;
         } else {
-            findings.push(f);
+            findings.push(finding);
         }
     }
     let diags = if policy.inline_ignores && had_findings {
@@ -124,6 +145,7 @@ pub(crate) fn finish(
     };
     FileFindings {
         findings,
+        suppressed,
         removed,
         diags,
     }

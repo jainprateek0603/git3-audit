@@ -331,7 +331,32 @@ fn report_flag_errors() {
     cargo_bin_cmd!("git3-audit")
         .arg("scan")
         .arg(dir.path())
-        .args(["--report", "sarif"])
+        .args(["--report", "github"])
         .assert()
         .code(2);
+}
+
+/// URIs start at the repository root, also when a folder of it is scanned.
+#[test]
+fn sarif_paths_are_relative_to_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    std::fs::create_dir_all(dir.path().join("ci/my jobs")).unwrap();
+    std::fs::write(dir.path().join("ci/my jobs/a.sh"), "cat .git/HEAD\n").unwrap();
+    let uri = |path: &str| {
+        let out = cargo_bin_cmd!("git3-audit")
+            .arg("scan")
+            .arg(dir.path().join(path))
+            .args(["--report", "sarif"])
+            .assert()
+            .code(1);
+        let v: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        v["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(uri(""), "ci/my%20jobs/a.sh");
+    assert_eq!(uri("ci"), "ci/my%20jobs/a.sh");
+    assert_eq!(uri("ci/my jobs"), "ci/my%20jobs/a.sh");
 }

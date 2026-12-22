@@ -66,11 +66,16 @@ fn run_scan(args: ScanArgs) -> Result<Exit, Error> {
         eprintln!("git3-audit: warning: {w}");
     }
     let fail_on = policy.fail_on;
+    let sarif = report::sarif::Options {
+        category: args.sarif_category,
+        suppressed: args.sarif_suppressed,
+        prefix: discover::path_in_repo(&args.path),
+    };
     let mut options = ScanOptions::new(args.path);
     options.policy = policy;
     let report = scan(&options)?;
     for sink in &sinks {
-        write_sink(sink, &report)?;
+        write_sink(sink, &report, &options.policy, &sarif)?;
     }
     report::human::print_diagnostics(&report);
     Ok(
@@ -82,23 +87,35 @@ fn run_scan(args: ScanArgs) -> Result<Exit, Error> {
     )
 }
 
-fn write_sink(sink: &Sink, report: &ScanReport) -> Result<(), Error> {
-    let io = |path: &std::path::Path| {
-        let path = path.to_owned();
-        move |source| Error::Io { path, source }
+fn write_sink(
+    sink: &Sink,
+    report: &ScanReport,
+    policy: &Policy,
+    sarif: &report::sarif::Options,
+) -> Result<(), Error> {
+    let text = match sink.format {
+        Format::Human if sink.path.is_none() => {
+            return report::human::print(report).map_err(|source| Error::Io {
+                path: "<stdout>".into(),
+                source,
+            });
+        }
+        Format::Human => report::human::render(report, false),
+        Format::Json => report::json::render(report),
+        Format::Sarif => {
+            let out = report::sarif::render(report, policy, rules::RULES, sarif);
+            for w in &out.warnings {
+                eprintln!("git3-audit: warning: sarif: {w}");
+            }
+            out.text
+        }
     };
-    match (&sink.path, sink.format) {
-        (None, Format::Human) => {
-            report::human::print(report).map_err(io(std::path::Path::new("<stdout>")))
-        }
-        (None, Format::Json) => print_stdout(&report::json::render(report)).map(drop),
-        (Some(p), f) => {
-            let text = match f {
-                Format::Human => report::human::render(report, false),
-                Format::Json => report::json::render(report),
-            };
-            std::fs::write(p, text).map_err(io(p))
-        }
+    match &sink.path {
+        None => print_stdout(&text).map(drop),
+        Some(p) => std::fs::write(p, text).map_err(|source| Error::Io {
+            path: p.clone(),
+            source,
+        }),
     }
 }
 

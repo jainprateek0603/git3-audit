@@ -1,4 +1,4 @@
-//! Report sinks: human, json (now); sarif, github, gitlab and step summary later.
+//! Report sinks: human, json, sarif (now); github, gitlab and step summary later.
 //! Findings go to the sink; diagnostics go to stderr.
 
 use std::path::PathBuf;
@@ -6,12 +6,14 @@ use std::str::FromStr;
 
 pub mod human;
 pub mod json;
+pub mod sarif;
 
 /// Output format of one sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Human,
     Json,
+    Sarif,
 }
 
 /// `--report <fmt>[=<path>]`: format and destination (stdout when `None`).
@@ -32,10 +34,15 @@ impl FromStr for Sink {
         let format = match fmt {
             "human" => Format::Human,
             "json" => Format::Json,
-            "sarif" | "github" | "gitlab" => {
+            "sarif" => Format::Sarif,
+            "github" | "gitlab" => {
                 return Err(format!("report format {fmt:?} is not implemented yet"));
             }
-            _ => return Err(format!("unknown report format {fmt:?} (human, json)")),
+            _ => {
+                return Err(format!(
+                    "unknown report format {fmt:?} (human, json, sarif)"
+                ));
+            }
         };
         Ok(Sink { format, path })
     }
@@ -58,7 +65,7 @@ mod tests {
         assert!("json=".parse::<Sink>().is_err());
         assert!("xml".parse::<Sink>().is_err());
         assert!(
-            "sarif"
+            "github"
                 .parse::<Sink>()
                 .unwrap_err()
                 .contains("not implemented")

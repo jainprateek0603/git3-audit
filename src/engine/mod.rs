@@ -52,6 +52,21 @@ pub struct Suppressed {
     pub inline: usize,
 }
 
+/// A finding that policy removed, and why.
+#[derive(Debug, Clone)]
+pub struct SuppressedFinding {
+    pub finding: Finding,
+    pub by: SuppressedBy,
+    /// The config entry's `reason`, or the text after the directive.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuppressedBy {
+    Config,
+    Inline,
+}
+
 /// Result of one scan.
 #[derive(Debug, Default)]
 pub struct ScanReport {
@@ -81,6 +96,8 @@ pub struct ScanReport {
     /// Findings, sorted by path, line, column, rule.
     pub findings: Vec<Finding>,
     pub suppressed: Suppressed,
+    /// The findings counted in `suppressed`, in the same order as `findings`.
+    pub suppressed_findings: Vec<SuppressedFinding>,
     /// Findings under `min_confidence` (not shown).
     pub below_confidence: usize,
     /// Rules that ran (enabled by policy), and rules the config turned off.
@@ -174,6 +191,7 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
                         report.suppressed.inline += stats.removed.inline;
                         report.below_confidence += stats.removed.below_confidence;
                         report.findings.extend(stats.findings);
+                        report.suppressed_findings.extend(stats.suppressed);
                     }
                 }
             }
@@ -218,6 +236,7 @@ struct Stats {
     dynamic: usize,
     events: usize,
     findings: Vec<Finding>,
+    suppressed: Vec<SuppressedFinding>,
     removed: findings::Removed,
     diags: Vec<extract::Diag>,
 }
@@ -303,6 +322,7 @@ fn check(
         }
         let done = findings::finish(&f.rel, &f.source, &ex.units, sink.hits, rules, policy);
         stats.findings = done.findings;
+        stats.suppressed = done.suppressed;
         stats.removed = done.removed;
         stats.diags = done.diags;
         (ex, stats)

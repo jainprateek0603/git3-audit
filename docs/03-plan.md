@@ -127,7 +127,7 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 
 ### M3 — CI-native → v0.2.0 · Jan 11–22 · 8 pd
 
-- [ ] SARIF writer + schema test (vendored `sarif-schema-2.1.0.json`) + GitHub limits guard.
+- [x] SARIF writer + schema test (vendored `sarif-schema-2.1.0.json`) + GitHub limits guard. Done 2026-12-22: `--report sarif[=file]`, `--sarif-category`, `--sarif-suppressed`; rule help and docs links, code-point columns, linked related locations, fingerprints, URIs from the repository root also for a scanned subfolder. Every firing rule example is checked against the official schema by our own draft 4 validator (an unknown keyword fails the test); the reports of this repo, git, git-lfs, git-plugin and libgit2 also pass Python's `jsonschema`. The guard drops the least severe results above 25,000 results or 10 MB gzip and says so in the file and on stderr. Open: no real upload to GitHub yet (comes with the Action); uploads through the REST API lack GitHub's own fingerprint (`primaryLocationLineHash`).
 - [ ] `github` reporter: top-N annotations, step summary, stop-commands, escaping.
 - [ ] `baseline` subcommand + `--baseline`; `--report-unused-ignores`; `--files-from -`.
 - [ ] pwsh lexer for `GitCall` + paths; Makefile recipe extractor.

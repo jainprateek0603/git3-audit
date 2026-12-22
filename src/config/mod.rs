@@ -181,10 +181,11 @@ struct RulePolicy {
 }
 
 #[derive(Debug, Clone)]
-struct PathIgnore {
+pub struct PathIgnore {
     /// Rule codes; empty means every rule.
     rules: Vec<&'static str>,
     globs: GlobSet,
+    pub reason: Option<String>,
 }
 
 impl Default for Policy {
@@ -311,6 +312,7 @@ impl Policy {
             policy.ignores.push(PathIgnore {
                 rules: codes,
                 globs,
+                reason: entry.reason.clone(),
             });
         }
         Ok((policy, warnings))
@@ -329,11 +331,11 @@ impl Policy {
             .unwrap_or(default)
     }
 
-    /// Does a `[[ignore]]` entry cover `code` at `path` (scan-root relative, `/`)?
-    pub fn path_ignored(&self, code: &str, path: &str) -> bool {
+    /// The `[[ignore]]` entry that covers `code` at `path` (scan-root relative, `/`).
+    pub fn path_ignore(&self, code: &str, path: &str) -> Option<&PathIgnore> {
         self.ignores
             .iter()
-            .any(|ig| (ig.rules.is_empty() || ig.rules.contains(&code)) && ig.globs.is_match(path))
+            .find(|ig| (ig.rules.is_empty() || ig.rules.contains(&code)) && ig.globs.is_match(path))
     }
 }
 
@@ -417,10 +419,10 @@ reason = "old"
         assert_eq!(p.min_confidence, Confidence::Low);
         assert_eq!(p.severity("G3999", Severity::Error), Severity::Note);
         assert!(!p.is_off("G3999"));
-        assert!(p.path_ignored("G3999", "legacy/a/b.sh"));
-        assert!(p.path_ignored("G3999", "t/deep/x.bats"));
-        assert!(!p.path_ignored("G3999", "src/legacy/b.sh"));
-        assert!(!p.path_ignored("G3101", "legacy/b.sh"));
+        assert!(p.path_ignore("G3999", "legacy/a/b.sh").is_some());
+        assert!(p.path_ignore("G3999", "t/deep/x.bats").is_some());
+        assert!(p.path_ignore("G3999", "src/legacy/b.sh").is_none());
+        assert!(p.path_ignore("G3101", "legacy/b.sh").is_none());
     }
 
     #[test]
@@ -443,9 +445,9 @@ reason = "old"
         assert!(w[0].contains("G1234"));
         // An entry naming only unknown rules does not become "all rules".
         let (p, _) = policy("[[ignore]]\nrules = [\"G1234\"]\npaths = [\"**\"]\n").unwrap();
-        assert!(!p.path_ignored("G3999", "a.sh"));
+        assert!(p.path_ignore("G3999", "a.sh").is_none());
         let (p, _) = policy("[[ignore]]\npaths = [\"vendor/\"]\n").unwrap();
-        assert!(p.path_ignored("G3999", "vendor/x/y.sh"));
+        assert!(p.path_ignore("G3999", "vendor/x/y.sh").is_some());
     }
 
     #[test]
