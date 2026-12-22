@@ -29,8 +29,12 @@ pub enum Command {
         #[arg(value_name = "RULE")]
         id: String,
     },
-    /// Write a baseline of current findings.
-    Baseline,
+    /// Write the current findings to a baseline file, for `scan --baseline`.
+    ///
+    /// Findings that the config or a comment ignores, or that are below
+    /// --min-confidence, are not in it. Run it again to drop fixed entries;
+    /// that also accepts new findings, so read the counts it prints.
+    Baseline(BaselineArgs),
     /// Run a command under Git 3.0 defaults and compare.
     Simulate {
         /// Command to run, after `--`.
@@ -39,11 +43,47 @@ pub enum Command {
     },
 }
 
+/// What to scan and which findings count, the same for `scan` and `baseline`.
 #[derive(Debug, Args)]
-pub struct ScanArgs {
+pub struct SelectArgs {
     /// Root of the tree to scan.
     #[arg(default_value = ".")]
     pub path: PathBuf,
+    /// Hide findings below this confidence: high, medium, low.
+    #[arg(long, value_name = "LEVEL")]
+    pub min_confidence: Option<Confidence>,
+    /// Use this config file instead of `<PATH>/.git3-audit.toml`.
+    #[arg(long, value_name = "FILE", conflicts_with = "no_config")]
+    pub config: Option<PathBuf>,
+    /// Ignore `<PATH>/.git3-audit.toml`.
+    #[arg(long)]
+    pub no_config: bool,
+    /// Ignore `git3-audit: ignore[…]` comments (audits of untrusted changes).
+    #[arg(long)]
+    pub no_inline_ignores: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct BaselineArgs {
+    #[command(flatten)]
+    pub select: SelectArgs,
+    /// File to write [default: <PATH>/.git3-audit-baseline.json].
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ScanArgs {
+    #[command(flatten)]
+    pub select: SelectArgs,
+    /// Hide the findings listed in this file (see `git3-audit baseline`), so
+    /// that only new ones are reported and fail the run.
+    #[arg(long, value_name = "FILE")]
+    pub baseline: Option<PathBuf>,
+    /// Scan only the files listed in this file, or on stdin for `-`: one per
+    /// line, or separated by NUL. Paths are relative to PATH.
+    #[arg(long, value_name = "FILE")]
+    pub files_from: Option<PathBuf>,
     /// Report sink, repeatable: human, json, sarif or github, optionally
     /// `=<file>` (default: human to stdout). `github` prints annotations for
     /// GitHub Actions and adds a table to `$GITHUB_STEP_SUMMARY`.
@@ -59,21 +99,16 @@ pub struct ScanArgs {
     /// Exit 1 on findings at or above this severity: error, warning, note, never.
     #[arg(long, value_name = "LEVEL")]
     pub fail_on: Option<FailOn>,
-    /// Hide findings below this confidence: high, medium, low.
-    #[arg(long, value_name = "LEVEL")]
-    pub min_confidence: Option<Confidence>,
     /// Oldest Git the fixes must work on (default 2.25).
     #[arg(long, value_name = "VERSION")]
     pub min_git: Option<GitVersion>,
-    /// Use this config file instead of `<PATH>/.git3-audit.toml`.
-    #[arg(long, value_name = "FILE", conflicts_with = "no_config")]
-    pub config: Option<PathBuf>,
-    /// Ignore `<PATH>/.git3-audit.toml`.
+    /// Warn about ignore comments and `[[ignore]]` entries in the config that
+    /// match no finding.
     #[arg(long)]
-    pub no_config: bool,
-    /// Ignore `git3-audit: ignore[…]` comments (audits of untrusted changes).
-    #[arg(long)]
-    pub no_inline_ignores: bool,
+    pub report_unused_ignores: bool,
+    /// Exit 1 on ignore comments that name no rule and so hide every rule.
+    #[arg(long, conflicts_with = "no_inline_ignores")]
+    pub deny_blanket_ignores: bool,
 }
 
 fn category(s: &str) -> Result<String, String> {
@@ -119,9 +154,9 @@ mod tests {
         };
         assert_eq!(a.reports.len(), 2);
         assert_eq!(a.fail_on, Some(FailOn::Warning));
-        assert_eq!(a.min_confidence, Some(Confidence::Low));
+        assert_eq!(a.select.min_confidence, Some(Confidence::Low));
         assert_eq!(a.min_git, Some(GitVersion::new(2, 28, 0)));
-        assert!(a.no_inline_ignores);
+        assert!(a.select.no_inline_ignores);
         assert!(Cli::try_parse_from(["git3-audit", "scan", "--fail-on", "x"]).is_err());
         assert!(Cli::try_parse_from(["git3-audit", "scan", "--sarif-category", "/"]).is_err());
         assert!(

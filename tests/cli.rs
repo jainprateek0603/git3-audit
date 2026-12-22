@@ -47,13 +47,11 @@ fn scan_missing_path_is_usage_error() {
 
 #[test]
 fn unimplemented_subcommands_exit_2() {
-    for args in [&["baseline"][..], &["simulate", "--", "true"]] {
-        git3_audit()
-            .args(args)
-            .assert()
-            .code(2)
-            .stderr(predicate::str::contains("not implemented yet"));
-    }
+    git3_audit()
+        .args(["simulate", "--", "true"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not implemented yet"));
 }
 
 #[test]
@@ -466,4 +464,251 @@ fn sarif_paths_are_relative_to_the_repository() {
     assert_eq!(uri(""), "ci/my%20jobs/a.sh");
     assert_eq!(uri("ci"), "ci/my%20jobs/a.sh");
     assert_eq!(uri("ci/my jobs"), "ci/my%20jobs/a.sh");
+}
+
+/// Write, scan, add a finding, fix one, write again.
+#[test]
+fn baseline_round_trip_in_every_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = |p: &str, t: &str| std::fs::write(dir.path().join(p), t).unwrap();
+    w("a.sh", "cat .git/HEAD\ncat .git/HEAD\n");
+    let file = dir.path().join(".git3-audit-baseline.json");
+    let write = |out: &'static str| {
+        git3_audit()
+            .arg("baseline")
+            .arg(dir.path())
+            .assert()
+            .code(0)
+            .stdout(predicate::str::contains(out));
+        std::fs::read_to_string(&file).unwrap()
+    };
+    let first = write("wrote 2 findings to ");
+    assert_eq!(first, write("(0 added, 0 removed)"));
+    let scan = |report: &str, args: &[&str]| {
+        let mut c = git3_audit();
+        c.arg("scan")
+            .arg(dir.path())
+            .args(["--report", report, "--fail-on", "note", "--baseline"])
+            .arg(&file)
+            .args(args);
+        c.assert()
+    };
+    let json = |a: assert_cmd::assert::Assert| -> serde_json::Value {
+        serde_json::from_slice(&a.get_output().stdout).unwrap()
+    };
+    // Known findings only: every report is empty, and the run passes.
+    w("a.sh", "# moved\n\ncat .git/HEAD\ncat  .git/HEAD\n");
+    for report in ["human", "github"] {
+        scan(report, &[]).code(0).stdout(
+            predicate::str::contains(
+                "0 findings\nsuppressed: 2 (config 0, inline 0, baseline 2)\n",
+            )
+            .and(predicate::str::contains("G3103").not()),
+        );
+    }
+    let v = json(scan("json", &[]).code(0));
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0);
+    assert_eq!(v["summary"]["suppressed"]["baseline"], 2);
+    assert_eq!(v["summary"]["baseline"]["fixed"], 0);
+    let v = json(scan("sarif", &[]).code(0));
+    assert_eq!(v["runs"][0]["results"].as_array().unwrap().len(), 0);
+    assert_eq!(v["runs"][0]["properties"]["suppressedBaseline"], 2);
+    let v = json(scan("sarif", &["--sarif-suppressed"]).code(0));
+    let s = &v["runs"][0]["results"][1]["suppressions"][0];
+    assert_eq!(s["kind"], "external");
+    assert_eq!(s["justification"], "known finding, listed in the baseline");
+
+    // One fixed, one new: only the new one is reported.
+    w("a.sh", "cat .git/HEAD\n");
+    w("b.sh", "echo x > .git/HEAD\n");
+    let gone = "baseline: 1 of 2 entries no longer match a finding";
+    scan("human", &[]).code(1).stdout(
+        predicate::str::contains("error[G3104]")
+            .and(predicate::str::contains("error[G3103]").not())
+            .and(predicate::str::contains(gone)),
+    );
+    scan("github", &[]).code(1).stdout(
+        predicate::str::contains("\n::error file=b.sh,")
+            .and(predicate::str::contains("::error file=a.sh").not())
+            .and(predicate::str::contains(gone)),
+    );
+    assert_eq!(
+        json(scan("json", &[]).code(1))["summary"]["baseline"]["fixed"],
+        1
+    );
+    let v = json(scan("sarif", &[]).code(1));
+    assert_eq!(v["runs"][0]["results"][0]["ruleId"], "G3104");
+    assert_eq!(v["runs"][0]["properties"]["baselineFixed"], 1);
+    write("wrote 2 findings to ");
+    write("(0 added, 0 removed)");
+    scan("human", &[]).code(0);
+    // The file for one folder does not fit another.
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    w("sub/z.sh", "cat .git/HEAD\n");
+    git3_audit()
+        .arg("scan")
+        .arg(dir.path().join("sub"))
+        .arg("--baseline")
+        .arg(&file)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("written for another folder?"));
+}
+
+#[test]
+fn bad_baseline_files() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.sh"), "git log\n").unwrap();
+    let scan = |file: &str| {
+        git3_audit()
+            .arg("scan")
+            .arg(dir.path())
+            .arg("--baseline")
+            .arg(dir.path().join(file))
+            .assert()
+            .code(2)
+            .stdout("")
+    };
+    scan("missing.json").stderr(predicate::str::contains("cannot read "));
+    // The message quotes the file; the runner must not take it for a command.
+    let bad =
+        "{\"kind\":\"git3-audit-baseline\",\"schema_version\":1,\"##[error]x\\n::error::y\":1}";
+    std::fs::write(dir.path().join("bad.json"), bad).unwrap();
+    scan("bad.json").stderr(
+        predicate::str::contains("bad.json: invalid baseline: ")
+            .and(predicate::str::contains("##[").not())
+            .and(predicate::str::contains("\n::error").not()),
+    );
+    // `baseline` replaces a baseline, not another file.
+    git3_audit()
+        .arg("baseline")
+        .arg(dir.path())
+        .arg("-o")
+        .arg(dir.path().join("a.sh"))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not overwritten"));
+    let kept = std::fs::read_to_string(dir.path().join("a.sh")).unwrap();
+    assert_eq!(kept, "git log\n");
+}
+
+#[test]
+fn files_from_stdin_and_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("ci")).unwrap();
+    for p in ["a.sh", "ci/b.sh", "ci/c d.sh"] {
+        std::fs::write(dir.path().join(p), "cat .git/HEAD\n").unwrap();
+    }
+    std::fs::write(
+        dir.path().join(".git3-audit.toml"),
+        "[[ignore]]\npaths = [\"x\"]\n",
+    )
+    .unwrap();
+    let scan = |from: &str, stdin: &str| {
+        let a = git3_audit()
+            .arg("scan")
+            .arg(dir.path())
+            .args(["--report", "json", "--report-unused-ignores"])
+            .arg("--files-from")
+            .arg(from)
+            .write_stdin(stdin)
+            .assert();
+        let out = a.get_output();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let err = String::from_utf8(out.stderr.clone()).unwrap();
+        (out.status.code().unwrap(), v, err)
+    };
+    let paths = |v: &serde_json::Value| -> Vec<String> {
+        let all = v["findings"].as_array().unwrap();
+        all.iter()
+            .map(|f| f["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (code, v, _) = scan("-", "ci/c d.sh\r\ngone.sh\r\n");
+    assert_eq!((code, paths(&v)), (1, vec!["ci/c d.sh".to_string()]));
+    assert_eq!(v["summary"]["skipped"]["missing"], 1);
+    let (_, v, _) = scan("-", "a.sh\0ci/b.sh\0");
+    assert_eq!(paths(&v), ["a.sh", "ci/b.sh"]);
+    let (code, v, _) = scan("-", "");
+    assert_eq!((code, v["summary"]["files_scanned"].as_u64()), (0, Some(0)));
+    let (_, _, err) = scan("-", "src/a.sh\n");
+    assert!(err.contains("none of the 1 files in the --files-from list exists"));
+    // Outside: named, not read, and no workflow command.
+    let (code, v, err) = scan("-", "../x\0/y\n::error::z##[error]q\0");
+    assert_eq!(code, 0);
+    assert_eq!(v["summary"]["skipped"]["outside-root"], 2);
+    assert!(err.starts_with("warning[outside-root]: listed path is not below the scan root: ../x"));
+    assert!(!err.contains("\n::") && !err.contains("##["), "{err}");
+    assert!(err.contains("note[not-checked]: .git3-audit.toml: "));
+    // From a file; a missing one is an error.
+    let list = dir.path().join("list.txt");
+    std::fs::write(&list, "./ci/../a.sh\n").unwrap();
+    assert_eq!(paths(&scan(list.to_str().unwrap(), "").1), ["a.sh"]);
+    git3_audit()
+        .arg("scan")
+        .arg(dir.path())
+        .arg("--files-from")
+        .arg(dir.path().join("nope"))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot read "));
+}
+
+#[test]
+fn ignore_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.sh"),
+        "cat .git/HEAD # git3-audit: ignore\ngit log # git3-audit: ignore[G3101, ##[error]x]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".git3-audit.toml"),
+        "[[ignore]]\nrules = [\"G3101\"]\npaths = [\"old/\"]\n",
+    )
+    .unwrap();
+    let scan = |args: &[&str]| {
+        let mut c = git3_audit();
+        c.arg("scan").arg(dir.path()).args(args);
+        c.assert()
+    };
+    scan(&[])
+        .code(0)
+        .stderr(predicate::str::contains("note[blanket-ignore]: a.sh: "));
+    // Only a report: the exit code stays.
+    scan(&["--report-unused-ignores"])
+        .code(0)
+        .stdout(predicate::str::contains("unused ignores: 3 (see "))
+        .stderr(
+            predicate::str::contains(
+                "warning[unused-ignore]: a.sh: line 2: ignore[G3101] matches no finding",
+            )
+            .and(predicate::str::contains("names no known rule"))
+            .and(predicate::str::contains("##[").not())
+            .and(predicate::str::contains(
+                "warning[unused-ignore]: .git3-audit.toml: line 1: this [[ignore]] entry matches no finding (G3101 in `old/`)",
+            )),
+        );
+    for report in ["human", "github"] {
+        scan(&[
+            "--deny-blanket-ignores",
+            "--fail-on",
+            "never",
+            "--report",
+            report,
+        ])
+        .code(1)
+        .stdout(predicate::str::contains(
+            "failed: 1 ignore comment without rule IDs",
+        ))
+        .stderr(predicate::str::contains(
+            "error[denied-ignore]: a.sh: line 1: ",
+        ));
+    }
+    let out = scan(&["--deny-blanket-ignores", "--report", "sarif"]).code(1);
+    let v: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let n = &v["runs"][0]["invocations"][0]["toolExecutionNotifications"][0];
+    assert_eq!(n["descriptor"]["id"], "denied-ignore");
+    assert_eq!(n["level"], "error");
+    scan(&["--deny-blanket-ignores", "--no-inline-ignores"]).code(2);
 }

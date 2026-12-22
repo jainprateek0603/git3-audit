@@ -22,9 +22,11 @@ mod error;
 pub use engine::{ScanOptions, ScanReport, scan, scan_with};
 pub use error::{Error, Exit};
 
-use cli::{Cli, Command, ScanArgs};
+use cli::{BaselineArgs, Cli, Command, ScanArgs, SelectArgs};
 use config::{ConfigSource, Overrides, Policy};
+use discover::FileList;
 use report::{Format, Sink};
+use suppress::baseline::{BASELINE_FILE, Baseline};
 
 /// Run one CLI invocation and return the process exit status.
 pub fn run(cli: Cli) -> Result<Exit, Error> {
@@ -32,22 +34,18 @@ pub fn run(cli: Cli) -> Result<Exit, Error> {
         Command::Scan(args) => run_scan(args),
         Command::Rules => print_stdout(&rules::doc::list(rules::RULES)),
         Command::Explain { id } => explain(&id),
-        Command::Baseline => not_implemented("baseline"),
+        Command::Baseline(args) => run_baseline(args),
         Command::Simulate { .. } => not_implemented("simulate"),
     }
 }
 
 fn run_scan(args: ScanArgs) -> Result<Exit, Error> {
-    let source = match (args.config, args.no_config) {
-        (Some(p), _) => ConfigSource::File(p),
-        (None, true) => ConfigSource::None,
-        (None, false) => ConfigSource::Discover,
-    };
     let over = Overrides {
         min_git: args.min_git,
         fail_on: args.fail_on,
-        min_confidence: args.min_confidence,
-        no_inline_ignores: args.no_inline_ignores,
+        report_unused_ignores: args.report_unused_ignores,
+        deny_blanket_ignores: args.deny_blanket_ignores,
+        ..Overrides::default()
     };
     let mut sinks = args.reports;
     if sinks.is_empty() {
@@ -61,30 +59,107 @@ fn run_scan(args: ScanArgs) -> Result<Exit, Error> {
             "only one --report can go to stdout; give the others `=<file>`".into(),
         ));
     }
-    let (policy, warnings) = Policy::resolve(&args.path, &source, &over, rules::RULES)?;
-    for w in warnings {
-        eprintln!("git3-audit: warning: {}", report::text::log(&w));
-    }
+    let mut policy = resolve(&args.select, over)?;
+    policy.baseline = args.baseline.as_deref().map(Baseline::load).transpose()?;
     let fail_on = policy.fail_on;
+    let root = args.select.path;
     let sarif = report::sarif::Options {
         category: args.sarif_category,
         suppressed: args.sarif_suppressed,
-        prefix: discover::path_in_repo(&args.path),
+        prefix: discover::path_in_repo(&root),
     };
-    let mut options = ScanOptions::new(args.path);
+    let mut options = ScanOptions::new(root);
     options.policy = policy;
+    if let Some(from) = &args.files_from {
+        options.discover.only = Some(FileList::read(from, &options.root)?);
+    }
     let report = scan(&options)?;
     for sink in &sinks {
         write_sink(sink, &report, &options.policy, &sarif)?;
     }
     report::human::print_diagnostics(&report);
-    Ok(
-        if report.findings.iter().any(|f| fail_on.fails(f.severity)) {
-            Exit::Findings
-        } else {
-            Exit::Clean
-        },
-    )
+    if let Some(list) = &options.discover.only
+        && !list.is_empty()
+        && report.skipped.get("missing") == Some(&list.len())
+    {
+        eprintln!(
+            "git3-audit: note: none of the {} files in the --files-from list exists; paths are read relative to the scan root",
+            list.len()
+        );
+    }
+    let all_gone = report
+        .baseline
+        .is_some_and(|b| b.entries > 0 && b.fixed == b.entries);
+    if all_gone && !report.findings.is_empty() {
+        eprintln!(
+            "git3-audit: warning: no entry of the baseline matches a finding; was it written for another folder?"
+        );
+    }
+    let failed =
+        report.denied_ignores > 0 || report.findings.iter().any(|f| fail_on.fails(f.severity));
+    Ok(if failed { Exit::Findings } else { Exit::Clean })
+}
+
+/// Merge flags and config; print warnings about the config.
+fn resolve(select: &SelectArgs, over: Overrides) -> Result<Policy, Error> {
+    let source = match (&select.config, select.no_config) {
+        (Some(p), _) => ConfigSource::File(p.clone()),
+        (None, true) => ConfigSource::None,
+        (None, false) => ConfigSource::Discover,
+    };
+    let over = Overrides {
+        min_confidence: select.min_confidence,
+        no_inline_ignores: select.no_inline_ignores,
+        ..over
+    };
+    let (policy, warnings) = Policy::resolve(&select.path, &source, &over, rules::RULES)?;
+    for w in warnings {
+        eprintln!("git3-audit: warning: {}", report::text::log(&w));
+    }
+    Ok(policy)
+}
+
+fn run_baseline(args: BaselineArgs) -> Result<Exit, Error> {
+    let path = args
+        .output
+        .unwrap_or_else(|| args.select.path.join(BASELINE_FILE));
+    // Only a baseline is overwritten, never another file.
+    let old = match Baseline::load(&path) {
+        Ok(b) => Some(b),
+        Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => None,
+        Err(Error::Usage(e)) => {
+            return Err(Error::Usage(format!(
+                "{e}; not overwritten, delete the file or choose another with --output"
+            )));
+        }
+        Err(e) => return Err(e),
+    };
+    let mut options = ScanOptions::new(&args.select.path);
+    options.policy = resolve(&args.select, Overrides::default())?;
+    let report = scan(&options)?;
+    report::human::print_diagnostics(&report);
+    let new = Baseline::new(&report.findings);
+    std::fs::write(&path, new.render()).map_err(|source| Error::Write {
+        path: path.clone(),
+        source,
+    })?;
+    let n = new.entries().len();
+    let mut out = format!(
+        "wrote {n} finding{} to {}",
+        if n == 1 { "" } else { "s" },
+        path.display()
+    );
+    if let Some(old) = old {
+        let (added, removed) = (new.count_missing_in(&old), old.count_missing_in(&new));
+        out.push_str(&format!(" ({added} added, {removed} removed)"));
+    }
+    if report.below_confidence > 0 {
+        out.push_str(&format!(
+            "\nnot in it: {} below min-confidence",
+            report.below_confidence
+        ));
+    }
+    print_stdout(&format!("{}\n", report::text::log(&out)))
 }
 
 fn write_sink(

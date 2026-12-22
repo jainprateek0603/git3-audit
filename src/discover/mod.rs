@@ -1,15 +1,18 @@
 //! File discovery: safe walker (`ignore` crate) and tree facts such as bare
 //! repositories (arch §6.1). Never follows symlinks; regular files only.
-//!
-//! `--files-from` lands with the CI-native work (M3).
+//! `--files-from` narrows the walk to a list ([`FileList`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
 
 use crate::Error;
+
+mod list;
+
+pub use list::FileList;
 
 /// Default per-file size cap (arch §5.3).
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 2 << 20;
@@ -24,6 +27,8 @@ pub struct DiscoverOptions {
     pub global_gitignore: bool,
     /// Scan `.git/hooks/` of the scan root (other `.git` contents stay pruned).
     pub include_git_hooks: bool,
+    /// `--files-from`: only these files.
+    pub only: Option<FileList>,
 }
 
 impl Default for DiscoverOptions {
@@ -32,6 +37,7 @@ impl Default for DiscoverOptions {
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             global_gitignore: false,
             include_git_hooks: false,
+            only: None,
         }
     }
 }
@@ -67,6 +73,12 @@ pub fn path_in_repo(root: &Path) -> String {
         .collect()
 }
 
+/// `path` relative to `root` with `/`, if it is below it.
+pub(crate) fn rel_to_root(root: &Path, path: &Path) -> Option<String> {
+    let (root, path) = (root.canonicalize().ok()?, path.canonicalize().ok()?);
+    path.starts_with(&root).then(|| rel_string(&root, &path))
+}
+
 /// Facts about the tree itself, not about one file's text.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TreeFact {
@@ -83,6 +95,14 @@ pub enum WalkSkip {
     TooLarge,
     /// Walker error (permission, loop, vanished entry).
     Error,
+    /// Listed in `--files-from`, but not in the tree (a deleted file).
+    Missing,
+    /// Listed, but a folder, e.g. a submodule.
+    Directory,
+    /// Listed, but an ignore file or the walk leaves it out.
+    Excluded,
+    /// Listed, but not below the scan root.
+    Outside,
 }
 
 impl WalkSkip {
@@ -92,6 +112,10 @@ impl WalkSkip {
             WalkSkip::Special => "special-file",
             WalkSkip::TooLarge => "too-large",
             WalkSkip::Error => "walk-error",
+            WalkSkip::Missing => "missing",
+            WalkSkip::Directory => "directory",
+            WalkSkip::Excluded => "excluded",
+            WalkSkip::Outside => "outside-root",
         }
     }
 }
@@ -119,6 +143,7 @@ pub fn walk(root: &Path, opts: &DiscoverOptions) -> Result<Discovery, Error> {
     let bare_dirs: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
     let filter_root = root.to_path_buf();
     let include_hooks = opts.include_git_hooks;
+    let only = opts.only.clone();
     let (f_facts, f_bare) = (Arc::clone(&facts), Arc::clone(&bare_dirs));
 
     let mut builder = WalkBuilder::new(root);
@@ -154,6 +179,12 @@ pub fn walk(root: &Path, opts: &DiscoverOptions) -> Result<Discovery, Error> {
                     .nth(1)
                     .is_some_and(|c| c.as_os_str() == "hooks");
             }
+            if is_dir
+                && let Some(list) = &only
+                && !list.has_dir(&rel_string(&filter_root, path))
+            {
+                return false;
+            }
             if is_dir {
                 let bare = f_bare.lock().expect("bare lock");
                 if path.file_name().is_some_and(|n| n == "objects")
@@ -181,13 +212,29 @@ pub fn walk(root: &Path, opts: &DiscoverOptions) -> Result<Discovery, Error> {
     builder.threads(0).build_parallel().visit(&mut Collector {
         root,
         max,
+        only: opts.only.as_ref(),
         batches: &batches,
     });
     let mut out = Discovery::default();
-    for (files, skipped) in batches.into_inner().expect("batches lock") {
-        out.files.extend(files);
-        for (k, n) in skipped {
+    let mut reached = BTreeSet::new();
+    for batch in batches.into_inner().expect("batches lock") {
+        out.files.extend(batch.files);
+        reached.extend(batch.reached);
+        for (k, n) in batch.skipped {
             *out.skipped.entry(k).or_default() += n;
+        }
+    }
+    if let Some(list) = &opts.only {
+        for key in list.files.difference(&reached) {
+            let skip = match root.join(key).symlink_metadata() {
+                Ok(m) if m.is_dir() => WalkSkip::Directory,
+                Ok(_) => WalkSkip::Excluded,
+                Err(_) => WalkSkip::Missing,
+            };
+            *out.skipped.entry(skip).or_default() += 1;
+        }
+        if !list.outside.is_empty() {
+            out.skipped.insert(WalkSkip::Outside, list.outside.len());
         }
     }
     out.files.sort();
@@ -196,11 +243,21 @@ pub fn walk(root: &Path, opts: &DiscoverOptions) -> Result<Discovery, Error> {
     Ok(out)
 }
 
-type Batches = Mutex<Vec<(Vec<FileCandidate>, BTreeMap<WalkSkip, usize>)>>;
+type Batches = Mutex<Vec<Batch>>;
+
+/// What one worker found.
+#[derive(Default)]
+struct Batch {
+    files: Vec<FileCandidate>,
+    skipped: BTreeMap<WalkSkip, usize>,
+    /// Keys of the listed files the walk came to, selected or not.
+    reached: Vec<String>,
+}
 
 struct Collector<'a> {
     root: &'a Path,
     max: u64,
+    only: Option<&'a FileList>,
     batches: &'a Batches,
 }
 
@@ -209,9 +266,9 @@ impl<'s> ParallelVisitorBuilder<'s> for Collector<'s> {
         Box::new(Worker {
             root: self.root,
             max: self.max,
+            only: self.only,
             batches: self.batches,
-            files: Vec::new(),
-            skipped: BTreeMap::new(),
+            batch: Batch::default(),
         })
     }
 }
@@ -219,16 +276,24 @@ impl<'s> ParallelVisitorBuilder<'s> for Collector<'s> {
 struct Worker<'a> {
     root: &'a Path,
     max: u64,
+    only: Option<&'a FileList>,
     batches: &'a Batches,
-    files: Vec<FileCandidate>,
-    skipped: BTreeMap<WalkSkip, usize>,
+    batch: Batch,
 }
 
 impl ParallelVisitor for Worker<'_> {
     fn visit(&mut self, entry: Result<DirEntry, ignore::Error>) -> WalkState {
+        if let (Some(list), Ok(e)) = (self.only, &entry)
+            && e.file_type().is_some_and(|t| !t.is_dir())
+        {
+            match list.key_of(&rel_string(self.root, e.path())) {
+                Some(key) => self.batch.reached.push(key),
+                None => return WalkState::Continue,
+            }
+        }
         match select(entry, self.root, self.max) {
-            Some(Ok(c)) => self.files.push(c),
-            Some(Err(s)) => *self.skipped.entry(s).or_default() += 1,
+            Some(Ok(c)) => self.batch.files.push(c),
+            Some(Err(s)) => *self.batch.skipped.entry(s).or_default() += 1,
             None => {}
         }
         WalkState::Continue
@@ -237,10 +302,7 @@ impl ParallelVisitor for Worker<'_> {
 
 impl Drop for Worker<'_> {
     fn drop(&mut self) {
-        let batch = (
-            std::mem::take(&mut self.files),
-            std::mem::take(&mut self.skipped),
-        );
+        let batch = std::mem::take(&mut self.batch);
         if let Ok(mut b) = self.batches.lock() {
             b.push(batch);
         }
@@ -402,6 +464,64 @@ mod tests {
         let d = walk(dir.path(), &DiscoverOptions::default()).unwrap();
         assert_eq!(rels(&d), ["real/a.sh"]);
         assert_eq!(d.skipped[&WalkSkip::Symlink], 2);
+    }
+
+    #[test]
+    fn a_list_narrows_the_walk() {
+        let dir = tree(&[
+            (".gitignore", "build/\n"),
+            (".git/config", "x"),
+            ("a.sh", ""),
+            ("b.sh", ""),
+            ("big.sh", "0123456789"),
+            ("big2.sh", "0123456789"),
+            ("build/x.sh", ""),
+            ("ci/deep/c.sh", ""),
+            ("ci/d.sh", ""),
+        ]);
+        let list =
+            "a.sh\nci/deep/c.sh\nbig.sh\nbuild/x.sh\nci\ngone.sh\n.git/config\n../o.sh\na.sh:x\n";
+        let opts = DiscoverOptions {
+            max_file_bytes: 5,
+            only: Some(FileList::parse(list.as_bytes(), dir.path()).unwrap()),
+            ..Default::default()
+        };
+        let d = walk(dir.path(), &opts).unwrap();
+        assert_eq!(rels(&d), ["a.sh", "ci/deep/c.sh"]);
+        let n = |s| d.skipped.get(&s).copied().unwrap_or_default();
+        assert_eq!(n(WalkSkip::TooLarge), 1, "big2.sh is not listed");
+        assert_eq!(n(WalkSkip::Excluded), 2, "gitignored, .git");
+        assert_eq!(n(WalkSkip::Directory), 1);
+        assert_eq!(n(WalkSkip::Missing), 2, "gone.sh, a.sh:x");
+        assert_eq!(n(WalkSkip::Outside), 1);
+    }
+
+    /// The report shows the name on disk, whatever the list writes.
+    #[cfg(windows)]
+    #[test]
+    fn listed_names_ignore_case_on_windows() {
+        let dir = tree(&[("Ci/A.sh", "")]);
+        let opts = DiscoverOptions {
+            only: Some(FileList::parse(b"cI\\a.SH", dir.path()).unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(rels(&walk(dir.path(), &opts).unwrap()), ["Ci/A.sh"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listed_symlinks_are_not_followed() {
+        let dir = tree(&[("real/a.sh", "")]);
+        std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("real/a.sh"), dir.path().join("l.sh")).unwrap();
+        let opts = DiscoverOptions {
+            only: Some(FileList::parse(b"l.sh\nlink/a.sh\n", dir.path()).unwrap()),
+            ..Default::default()
+        };
+        let d = walk(dir.path(), &opts).unwrap();
+        assert!(d.files.is_empty());
+        assert_eq!(d.skipped[&WalkSkip::Symlink], 1);
+        assert_eq!(d.skipped[&WalkSkip::Excluded], 1);
     }
 
     #[test]

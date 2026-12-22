@@ -39,6 +39,9 @@ struct Summary<'a> {
     findings: usize,
     by_severity: BTreeMap<&'static str, usize>,
     suppressed: Suppressed,
+    baseline: Option<Baseline>,
+    unused_ignores: Option<usize>,
+    denied_ignores: usize,
     below_confidence: usize,
     rules_run: usize,
     rules_off: usize,
@@ -57,6 +60,13 @@ struct Summary<'a> {
 struct Suppressed {
     config: usize,
     inline: usize,
+    baseline: usize,
+}
+
+#[derive(Serialize)]
+struct Baseline {
+    entries: usize,
+    fixed: usize,
 }
 
 #[derive(Serialize)]
@@ -121,6 +131,7 @@ struct JRelated<'a> {
 
 #[derive(Serialize)]
 struct Diagnostic<'a> {
+    level: Severity,
     path: &'a str,
     code: &'a str,
     message: &'a str,
@@ -179,7 +190,14 @@ pub fn render(report: &ScanReport) -> String {
             suppressed: Suppressed {
                 config: report.suppressed.config,
                 inline: report.suppressed.inline,
+                baseline: report.suppressed.baseline,
             },
+            baseline: report.baseline.map(|b| Baseline {
+                entries: b.entries,
+                fixed: b.fixed,
+            }),
+            unused_ignores: report.unused_ignores,
+            denied_ignores: report.denied_ignores,
             below_confidence: report.below_confidence,
             rules_run: report.rules_run,
             rules_off: report.rules_off,
@@ -198,6 +216,7 @@ pub fn render(report: &ScanReport) -> String {
             .diagnostics
             .iter()
             .map(|d| Diagnostic {
+                level: d.level(),
                 path: &d.path,
                 code: d.code,
                 message: &d.message,

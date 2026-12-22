@@ -84,7 +84,7 @@ flowchart TD
   E -- yes --> F["Extract: ExecutionUnits → Regions (+SpanMap)"]
   F --> G["Analyze: per Region → Facts (GitCall, CommandCall, FileAccess, Literals); per Unit → Events"]
   G --> H[Rules: check facts/events/literals → RawFinding]
-  H --> I["Suppress: rule off → path ignore → inline directive → baseline"]
+  H --> I["Suppress: rule off → path ignore → inline directive → min confidence → baseline"]
   I --> J["Finalize: map spans → file positions, fingerprints"]
   J --> K[Collect all files → sort by path, line, col, rule]
   K --> L[Report sinks: human / json / sarif / github / gitlab]
@@ -146,7 +146,7 @@ flowchart TD
 | Columns | internal byte offsets; output 1-based **Unicode code points** (`columnKind: unicodeCodePoints`) |
 | Paths | repo-relative, `/` separators, NFC-normalised; control chars escaped in human output (T8) |
 | Bare repos in tree | a dir containing `HEAD` + `objects/` + `refs/`, not named `.git` → a `TreeFact::BareRepo` (rule G3602); its `objects/` subtree is skipped |
-| `--files-from <file\|->` | explicit list (e.g. CI's changed files); the same safety checks apply |
+| `--files-from <file\|->` | explicit list (e.g. CI's changed files); the same safety checks apply. The list only narrows the walk, so no listed path is opened by its own name: links, devices, `.git`, ignore files and the size cap work as always. Paths are relative to the scan root or absolute; `..` is resolved in the text. Separator: NUL if the list has one, else newline (CRLF, Git's quoted names, a BOM and UTF-16 are read). On Windows `\` separates and case is ignored. Not scanned and counted: `missing` (deleted), `directory`, `excluded`, `outside-root` (also named on stderr) |
 
 ### 6.2 Classification and extraction
 
@@ -356,12 +356,12 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 
 | Mechanism | Syntax / behaviour |
 |---|---|
-| Inline | `git3-audit: ignore[G3101,refs-file-write] <reason>` on the finding's line, or alone on the previous line. Matched in any comment syntax (`#`, `//`, `--`, `;`, `REM`, `<!-- -->`). A blank `ignore` without IDs warns (`--deny-blanket-ignores` errors) |
+| Inline | `git3-audit: ignore[G3101,refs-file-write] <reason>` on the finding's line, or alone on the previous line. Matched in any comment syntax (`#`, `//`, `--`, `;`, `REM`, `<!-- -->`). A blank `ignore` without IDs gives a note. `--deny-blanket-ignores`: an error for each one in a scanned file and exit 1 for any `--fail-on`; it still hides findings, the counts say so |
 | File | `git3-audit: ignore-file[IDs]` within the first 10 lines |
 | Config | `[[ignore]] rules=[…] paths=[globs] reason="…"`; `[rules] G3204="off"` or `{severity="note"}` |
 | Ignore file | `.git3-audit-ignore` (gitignore syntax) for whole paths |
-| Baseline | `git3-audit baseline -o .git3-audit-baseline.json`; `scan --baseline <file>` hides matches and counts them. JSON v1, sorted, diff-friendly |
-| Hygiene | `--report-unused-ignores`; `--no-inline-ignores` and `--config <trusted>` for audits of untrusted PRs |
+| Baseline | `git3-audit baseline -o .git3-audit-baseline.json`; `scan --baseline <file>` hides matches and counts them. JSON v1 ([schema](schema/baseline-v1.json)), sorted, diff-friendly. Notes below |
+| Hygiene | `--report-unused-ignores`: a warning for each directive, `[[ignore]]` entry, or ID or path in one that matches no finding; the exit code stays; `--no-inline-ignores` and `--config <trusted>` for audits of untrusted PRs |
 | Transparency | footer and JSON report counts per suppression mechanism |
 
 **Fingerprint (ADR-08):**
@@ -372,6 +372,22 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 - Stable under line moves; changes when the offending line changes (intended).
 - Emitted as SARIF `partialFingerprints["git3-audit/v1"]` and used by baselines.
 
+**Baseline notes (2026-12-23):**
+
+- An entry is `{path, code, fingerprint}` on one line, without a line number, so moved code changes nothing in the file. All three must match. Equal lines have one entry each: with one more of them than before, one is reported (the last).
+- The baseline holds what `scan` would report: nothing that is ignored or below the confidence limit. All severities are in it.
+- It comes last. A finding that an ignore or the confidence limit hides is counted there, and its entry still counts as found.
+- An entry is *fixed* when its rule ran and its file was read, or is gone, without the finding. An edited line is one fixed and one new. With `--files-from`, only entries for listed files are judged. Fixed entries are counted in every report and never fail the run.
+- `scan` never looks for the file itself, because a pull request could change it (T9). A missing or invalid file, or a newer `schema_version`, is exit 2. `baseline` overwrites only a file that is a valid baseline.
+- All reports are built from the findings that are left, and so is the exit code. SARIF writes baselined findings only with `--sarif-suppressed` (kind `external`). It does not use `baselineState`, which describes the difference between two SARIF runs.
+
+**Ignore check notes (2026-12-23):**
+
+- Every ignore that covers a finding is in use, also when another one hides it already: removing two that overlap must not make a finding appear.
+- Nothing is said about rules that are off, about config entries for crashed files, and, with `--files-from`, about config entries at all (a note says so).
+- In source code, an unused directive inside a string or quoted in another comment is a test input or documentation. Both checks skip it.
+- These are diagnostics, with a `level` in JSON and SARIF. In the GitHub report they are in the log and as counts in the step summary, not annotations.
+
 ---
 
 ## 7. Reporting (V13, V14)
@@ -381,7 +397,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 | Format | Notes |
 |---|---|
 | `human` | annotate-snippets (rustc style), colour via anstream (`NO_COLOR`, `CLICOLOR_FORCE`, TTY). Grouped by file. Each finding shows: what/why, the chosen fix, `explain G3xyy`, and how to ignore. Footer: counts, coverage (files per kind, skipped by reason, degraded parses), suppressed counts, and "0 findings ≠ ready → `git3-audit simulate -- <tests>`" (V20) |
-| `json` | `schema_version: 1`. Contains `tool{name,version,rules_snapshot}`, `summary`, `findings[]{code,slug,severity,confidence,status,path,start{line,column},end,message,snippet,fix{id,text,replacement,min_git},also[],related[],fingerprint}`, `diagnostics[]`. A JSON Schema is published and tested. Frozen at v1.0 |
+| `json` | `schema_version: 1`. Contains `tool{name,version,rules_snapshot}`, `summary`, `findings[]{code,slug,severity,confidence,status,path,start{line,column},end,message,snippet,fix{id,text,replacement,min_git},also[],related[],fingerprint}`, `diagnostics[]` (with `level`). `summary` counts suppressed findings per mechanism, `baseline` entries, and unused and denied ignores. A JSON Schema is published and tested. Frozen at v1.0 |
 | `sarif` | SARIF 2.1.0; mapping below; validated against the vendored official schema ([tests/sarif](../tests/sarif/README.md)) in tests |
 | `github` | `::error\|warning\|notice file=,line=,endLine=,col=,endColumn=,title=::msg` with toolkit escaping. Top 10 per level, severity-sorted, plus a notice with the number not shown. The text report comes first, wrapped in `::stop-commands::<random>` (T6). A markdown table goes to `$GITHUB_STEP_SUMMARY` (escaped, T7). Notes below |
 | `gitlab` | Code Quality JSON (`description, check_name, fingerprint, severity, location.path, location.lines.begin`). error→`major`, warning→`minor`, note→`info` |
@@ -394,7 +410,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 | rule | `id`=code, `name`=slug, `shortDescription`=title (≤1024), `fullDescription` (≤1024, truncated), `help.text/markdown`, `helpUri`, `defaultConfiguration.level` |
 | rule `properties` | `tags` (`git3`, category, status), `precision` = the rule's confidence (high/medium/low), `problem.severity` (error/warning/recommendation). **No** `security-severity` |
 | result | `ruleId`, `ruleIndex`, `level`, `message.text` (what breaks, the fix, a link to each related location), `locations[0]` (URI relative to the repository root, `uriBaseId: "%SRCROOT%"`, `/`, percent-encoded), `region` (1-based; `endColumn` exclusive), `relatedLocations` (e.g. the culprit `git init`), `partialFingerprints`, `properties.confidence` |
-| suppressed result | only with `--sarif-suppressed`: `suppressions[0]` with `kind` `external` (config) or `inSource` (directive) and the reason as `justification`. The counts are always in the run's `properties` |
+| suppressed result | only with `--sarif-suppressed`: `suppressions[0]` with `kind` `external` (config, baseline) or `inSource` (directive) and the reason as `justification`. The counts are always in the run's `properties` |
 | run | `columnKind: "unicodeCodePoints"`, `originalUriBaseIds` (described, no absolute path), `automationDetails.id` = `--sarif-category` + `/`, `invocations[0]` with notifications, `properties` with coverage, suppressed and dropped counts |
 | guards | > 25,000 results or > 10 MB as gzip (measured; 9 MB is the target, the upload action adds fingerprints) → drop suppressed results first, then the least severe, then the least confident. A `github-limits` notification, `properties.droppedResults` and stderr say how many and why. Above 5,000 results a warning says that GitHub shows only the most severe 5,000 |
 
@@ -414,7 +430,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 - Markdown: repository text stands only in code spans, where links, HTML, mentions and emoji do nothing. A backtick or `|` in it is shown as `\u{60}` or `\u{7c}`. Tests parse the summary of hostile names and contents; a sample was also rendered with GitHub's own Markdown API.
 - Control, invisible and text-direction characters are shown as `\u{…}` (T8). Only the `file` property keeps the exact name, percent-encoded.
 
-**Exit codes (`scan`):** 0 = nothing at or above `--fail-on` (default `error`); 1 = findings at or above the threshold; 2 = usage, config or strict-mode I/O error; 3 = internal error.
+**Exit codes (`scan`):** 0 = nothing at or above `--fail-on` (default `error`); 1 = findings at or above the threshold (known ones in the baseline do not count), or an ignore that `--deny-blanket-ignores` rejects; 2 = usage, config or strict-mode I/O error; 3 = internal error.
 
 ---
 

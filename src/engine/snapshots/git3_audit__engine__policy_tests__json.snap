@@ -21,8 +21,12 @@ expression: json
     },
     "suppressed": {
       "config": 0,
-      "inline": 2
+      "inline": 2,
+      "baseline": 0
     },
+    "baseline": null,
+    "unused_ignores": null,
+    "denied_ignores": 0,
     "below_confidence": 0,
     "rules_run": 1,
     "rules_off": 0,

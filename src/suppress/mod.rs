@@ -1,5 +1,5 @@
 //! Suppression: inline directives and content-based fingerprints (arch §6.6).
-//! Config ignores live in [`crate::config::Policy`]; baselines come later.
+//! Config ignores live in [`crate::config::Policy`], baselines in [`baseline`].
 //!
 //! ```text
 //! git push origin master  # git3-audit: ignore[G3101] mirror still uses master
@@ -11,10 +11,12 @@
 //! `::`, `<!--`, `/*`). An `ignore` without IDs covers every rule and is
 //! reported as a `blanket-ignore` diagnostic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::extract::Diag;
 use crate::source::Source;
+
+pub mod baseline;
 
 const MARKER: &str = "git3-audit:";
 /// `<!--` before `--`: the longest marker must win.
@@ -32,12 +34,13 @@ pub enum Ids {
 }
 
 impl Ids {
-    pub fn covers(&self, code: &str, slug: &str) -> bool {
+    /// Number of the first ID that names this rule; 0 for every rule.
+    pub fn position(&self, code: &str, slug: &str) -> Option<usize> {
         match self {
-            Ids::All => true,
+            Ids::All => Some(0),
             Ids::Some(ids) => ids
                 .iter()
-                .any(|id| id.eq_ignore_ascii_case(code) || id == slug),
+                .position(|id| id.eq_ignore_ascii_case(code) || id == slug),
         }
     }
 }
@@ -49,12 +52,29 @@ pub struct Ignore {
     pub reason: Option<String>,
 }
 
+/// One directive that works, and where it is.
+#[derive(Debug)]
+pub struct Directive {
+    pub ignore: Ignore,
+    /// 1-based.
+    pub line: u32,
+    /// Byte offset of its comment marker.
+    pub at: usize,
+    /// `ignore-file`.
+    pub file: bool,
+    /// IDs (see [`Ids::position`]) that covered a finding, see
+    /// [`Directives::mark`].
+    pub used: BTreeSet<usize>,
+}
+
 /// Directives of one file.
 #[derive(Debug, Default)]
 pub struct Directives {
-    /// 1-based line → directives covering it.
-    lines: BTreeMap<u32, Vec<Ignore>>,
-    file: Vec<Ignore>,
+    pub all: Vec<Directive>,
+    /// 1-based line → directives covering it, as numbers in `all`.
+    lines: BTreeMap<u32, Vec<usize>>,
+    /// Those that cover the whole file.
+    file: Vec<usize>,
     pub diags: Vec<Diag>,
 }
 
@@ -66,6 +86,7 @@ impl Directives {
         }
         for line in 0..src.lines.len() {
             let r = src.lines.line_range(&src.text, line);
+            let start = r.start;
             let text = &src.text[r];
             let Some(found) = parse_line(text) else {
                 continue;
@@ -87,7 +108,7 @@ impl Directives {
                     }
                     if d.file {
                         if line < FILE_DIRECTIVE_LINES {
-                            out.file.push(d.ignore);
+                            out.file.push(out.all.len());
                         } else {
                             out.diags.push(Diag {
                                 code: "bad-directive",
@@ -95,13 +116,21 @@ impl Directives {
                                     "line {n}: ignore-file only works in the first {FILE_DIRECTIVE_LINES} lines"
                                 ),
                             });
+                            continue;
                         }
-                        continue;
+                    } else {
+                        if d.alone {
+                            out.lines.entry(n + 1).or_default().push(out.all.len());
+                        }
+                        out.lines.entry(n).or_default().push(out.all.len());
                     }
-                    if d.alone {
-                        out.lines.entry(n + 1).or_default().push(d.ignore.clone());
-                    }
-                    out.lines.entry(n).or_default().push(d.ignore);
+                    out.all.push(Directive {
+                        ignore: d.ignore,
+                        line: n,
+                        at: start + d.at,
+                        file: d.file,
+                        used: BTreeSet::new(),
+                    });
                 }
             }
         }
@@ -111,10 +140,27 @@ impl Directives {
     /// The directive that suppresses a finding of `code`/`slug` starting on
     /// 1-based `line`.
     pub fn find(&self, code: &str, slug: &str, line: u32) -> Option<&Ignore> {
+        self.on(line)
+            .map(|i| &self.all[i].ignore)
+            .find(|d| d.ids.position(code, slug).is_some())
+    }
+
+    /// Directives covering 1-based `line`.
+    fn on(&self, line: u32) -> impl Iterator<Item = usize> {
         self.file
             .iter()
             .chain(self.lines.get(&line).into_iter().flatten())
-            .find(|d| d.ids.covers(code, slug))
+            .copied()
+    }
+
+    /// Note every directive that covers this finding as used. All of them,
+    /// not only the one [`Directives::find`] returns: of two that cover the
+    /// same finding neither is reported, or removing both would show it.
+    pub fn mark(&mut self, code: &str, slug: &str, line: u32) {
+        for i in self.on(line).collect::<Vec<_>>() {
+            let d = &mut self.all[i];
+            d.used.extend(d.ignore.ids.position(code, slug));
+        }
     }
 
     /// Is a finding of `code`/`slug` starting on 1-based `line` suppressed?
@@ -125,6 +171,8 @@ impl Directives {
 
 struct Found {
     ignore: Ignore,
+    /// Offset of the comment marker in the line.
+    at: usize,
     file: bool,
     /// The comment is the whole line: it also covers the next line.
     alone: bool,
@@ -183,6 +231,7 @@ fn parse_line(text: &str) -> Option<Result<Found, String>> {
             ids,
             reason: (!reason.is_empty()).then(|| reason.to_string()),
         },
+        at: lead.len(),
         file,
         alone: code_before.is_empty(),
     }))

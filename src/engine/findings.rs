@@ -1,15 +1,16 @@
 //! Rule hits → findings: file positions, snippet, mechanical confidence
 //! adjustment, fix selection by `min_git`, suppression, fingerprints (arch §6.4–6.6).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
-use crate::config::Policy;
+use crate::classify::FileKind;
+use crate::config::{IgnoreUse, Policy};
 use crate::engine::{SuppressedBy, SuppressedFinding};
-use crate::extract::{SpanMap, Unit};
+use crate::extract::{Diag, SpanMap, Unit};
 use crate::rules::{At, Finding, FixTemplate, Hit, Related, Rule, Snippet};
 use crate::source::Source;
-use crate::suppress::{self, Directives};
+use crate::suppress::{self, Directives, Ids};
 
 /// Snippet text longer than this is cut to a window around the span.
 const SNIPPET_MAX: usize = 400;
@@ -20,6 +21,7 @@ const SNIPPET_LINES: usize = 6;
 pub(crate) struct Removed {
     pub config: usize,
     pub inline: usize,
+    pub baseline: usize,
     pub below_confidence: usize,
 }
 
@@ -27,19 +29,24 @@ pub(crate) struct FileFindings {
     pub findings: Vec<Finding>,
     pub suppressed: Vec<SuppressedFinding>,
     pub removed: Removed,
-    pub diags: Vec<crate::extract::Diag>,
+    pub diags: Vec<Diag>,
+    /// Baseline entries whose finding exists, shown or not.
+    pub baseline_seen: Vec<usize>,
+    /// Config ignores that matched (only for `--report-unused-ignores`).
+    pub ignores_used: IgnoreUse,
 }
 
 /// Place, adjust and filter one file's hits.
 pub(crate) fn finish(
     rel: &str,
+    kind: FileKind,
     src: &Source,
     units: &[Unit],
     hits: Vec<(Option<usize>, Hit)>,
     rules: &[&dyn Rule],
     policy: &Policy,
 ) -> FileFindings {
-    let directives = Directives::parse(src);
+    let mut directives = Directives::parse(src);
     let mut all: Vec<Finding> = Vec::with_capacity(hits.len());
     for (unit, hit) in hits {
         let Some(rule) = rules.iter().find(|r| r.meta().code == hit.code) else {
@@ -113,8 +120,16 @@ pub(crate) fn finish(
     let mut removed = Removed::default();
     let mut findings = Vec::with_capacity(all.len());
     let mut suppressed = Vec::new();
+    let mut baseline_seen = Vec::new();
+    let mut ignores_used = IgnoreUse::new();
     for finding in all {
         let f = &finding;
+        directives.mark(f.code, f.slug, f.start.line);
+        if policy.report_unused_ignores {
+            policy.mark_ignores(f.code, rel, &mut ignores_used);
+        }
+        let known = policy.baseline.as_ref().and_then(|b| b.find(f));
+        baseline_seen.extend(known);
         if let Some(ignore) = policy.path_ignore(f.code, rel) {
             removed.config += 1;
             suppressed.push(SuppressedFinding {
@@ -134,20 +149,112 @@ pub(crate) fn finish(
             });
         } else if f.confidence < policy.min_confidence {
             removed.below_confidence += 1;
+        } else if known.is_some() {
+            removed.baseline += 1;
+            suppressed.push(SuppressedFinding {
+                by: SuppressedBy::Baseline,
+                reason: None,
+                finding,
+            });
         } else {
             findings.push(finding);
         }
     }
-    let diags = if policy.inline_ignores && had_findings {
-        directives.diags
-    } else {
-        Vec::new()
-    };
+    let mut diags = Vec::new();
+    if policy.inline_ignores {
+        if had_findings {
+            diags.append(&mut directives.diags);
+        }
+        check_directives(&directives, kind, src, rules, policy, &mut diags);
+    }
     FileFindings {
         findings,
         suppressed,
         removed,
         diags,
+        baseline_seen,
+        ignores_used,
+    }
+}
+
+/// `--deny-blanket-ignores` and `--report-unused-ignores` for one file.
+fn check_directives(
+    directives: &Directives,
+    kind: FileKind,
+    src: &Source,
+    rules: &[&dyn Rule],
+    policy: &Policy,
+    diags: &mut Vec<Diag>,
+) {
+    let (deny, unused) = (policy.deny_blanket_ignores, policy.report_unused_ignores);
+    if !(deny || unused) || directives.all.is_empty() {
+        return;
+    }
+    // In source code, a directive inside a string or quoted in another
+    // comment is a test input or documentation, unless it hides something.
+    let opaque = match kind {
+        FileKind::Code(lang) => crate::analyze::code_opaque(lang, &src.text),
+        _ => Vec::new(),
+    };
+    let quoted = |at: usize| opaque.iter().any(|s| s.start < at && at < s.end);
+    if deny {
+        // The errors below replace the notes.
+        diags.retain(|d| d.code != "blanket-ignore");
+    }
+    for d in &directives.all {
+        if d.used.is_empty() && quoted(d.at) {
+            continue;
+        }
+        let what = if d.file { "ignore-file" } else { "ignore" };
+        let mut push = |code, message: String| {
+            diags.push(Diag {
+                code,
+                message: format!("line {}: {message}", d.line),
+            });
+        };
+        let Ids::Some(ids) = &d.ignore.ids else {
+            if deny {
+                push(
+                    super::DENIED_IGNORE,
+                    format!("{what} without rule IDs is not allowed; name them: {what}[G3xyy]"),
+                );
+            }
+            if unused && d.used.is_empty() {
+                push(
+                    super::UNUSED_IGNORE,
+                    format!("this {what} matches no finding"),
+                );
+            }
+            continue;
+        };
+        if !unused {
+            continue;
+        }
+        let (mut idle, mut unknown) = (Vec::new(), Vec::new());
+        // An ID written twice counts once.
+        let mut names = BTreeSet::new();
+        for (i, id) in ids.iter().enumerate() {
+            if d.used.contains(&i) || !names.insert(id) {
+                continue;
+            }
+            if crate::rules::find(rules, id).is_some() {
+                idle.push(id.as_str());
+            } else if crate::rules::find(crate::rules::RULES, id).is_none() {
+                unknown.push(id.as_str());
+            } // else the rule is off: nobody looked
+        }
+        if !idle.is_empty() {
+            push(
+                super::UNUSED_IGNORE,
+                format!("{what}[{}] matches no finding", idle.join(", ")),
+            );
+        }
+        if !unknown.is_empty() {
+            push(
+                super::UNUSED_IGNORE,
+                format!("{what}[{}] names no known rule", unknown.join(", ")),
+            );
+        }
     }
 }
 

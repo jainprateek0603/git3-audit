@@ -49,6 +49,7 @@ expression: "serde_json::to_string_pretty(&v).unwrap()"
         "filesScanned": 5,
         "partlyParsed": 1,
         "rulesOff": 1,
+        "suppressedBaseline": 0,
         "suppressedConfig": 1,
         "suppressedInline": 1
       },

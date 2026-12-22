@@ -194,6 +194,9 @@ struct RunProperties {
     below_confidence: usize,
     suppressed_config: usize,
     suppressed_inline: usize,
+    suppressed_baseline: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline_fixed: Option<usize>,
     dropped_results: usize,
 }
 
@@ -350,6 +353,8 @@ fn render_within(
                     below_confidence: report.below_confidence,
                     suppressed_config: report.suppressed.config,
                     suppressed_inline: report.suppressed.inline,
+                    suppressed_baseline: report.suppressed.baseline,
+                    baseline_fixed: report.baseline.map(|b| b.fixed),
                     dropped_results: rows.len() - keep,
                 },
             }],
@@ -432,28 +437,28 @@ fn notifications(report: &ScanReport, warnings: &[String], prefix: &str) -> Vec<
         .iter()
         .map(|w| plain("github-limits", Severity::Warning, w.clone()))
         .collect();
-    let is_crash = |d: &FileDiag| d.code == "internal";
-    // Crashes first: they must not fall off the end of a long list.
+    // Errors first: they must not fall off the end of a long list.
     let mut diags: Vec<&FileDiag> = report.diagnostics.iter().collect();
-    diags.sort_by_key(|d| !is_crash(d));
-    out.extend(diags.iter().take(DIAGNOSTICS_MAX).map(|d| Notification {
-        descriptor: Descriptor { id: d.code },
-        level: if is_crash(d) {
-            Severity::Error
-        } else {
-            Severity::Note
-        },
-        message: Text {
-            text: escape_links(&d.message),
-        },
-        locations: vec![Location {
-            id: None,
-            physical_location: PhysicalLocation {
-                artifact_location: artifact(prefix, &d.path),
-                region: None,
+    diags.sort_by_key(|d| Reverse(d.level()));
+    out.extend(diags.iter().take(DIAGNOSTICS_MAX).map(|d| {
+        Notification {
+            descriptor: Descriptor { id: d.code },
+            level: d.level(),
+            message: Text {
+                text: escape_links(&d.message),
             },
-            message: None,
-        }],
+            locations: (!d.path.is_empty())
+                .then(|| Location {
+                    id: None,
+                    physical_location: PhysicalLocation {
+                        artifact_location: artifact(prefix, &d.path),
+                        region: None,
+                    },
+                    message: None,
+                })
+                .into_iter()
+                .collect(),
+        }
     }));
     if diags.len() > DIAGNOSTICS_MAX {
         out.push(plain(
@@ -573,10 +578,13 @@ fn result<'a>(row: Row<'a>, rules: &[SRule<'_>], prefix: &str) -> SResult<'a> {
         suppressions: row.suppressed.map(|s| {
             [Suppression {
                 kind: match s.by {
-                    SuppressedBy::Config => "external",
+                    SuppressedBy::Config | SuppressedBy::Baseline => "external",
                     SuppressedBy::Inline => "inSource",
                 },
-                justification: s.reason.as_deref(),
+                justification: match s.by {
+                    SuppressedBy::Baseline => Some("known finding, listed in the baseline"),
+                    _ => s.reason.as_deref(),
+                },
             }]
         }),
         properties: ResultProperties {

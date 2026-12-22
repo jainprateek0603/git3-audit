@@ -34,7 +34,8 @@ pub fn print_diagnostics(report: &ScanReport) {
 pub(super) fn diagnostics(report: &ScanReport) -> impl Iterator<Item = String> {
     report.diagnostics.iter().map(|d| {
         let (path, message) = (text::one_line(&d.path), text::one_line(&d.message));
-        text::log(&format!("note[{}]: {path}: {message}", d.code))
+        let sep = if path.is_empty() { "" } else { ": " };
+        text::log(&format!("{}[{}]: {path}{sep}{message}", d.level(), d.code))
     })
 }
 
@@ -112,7 +113,12 @@ fn finding(f: &Finding) -> Vec<Group<'_>> {
     vec![group]
 }
 
-/// Counts and coverage.
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Counts and coverage. Only numbers and our own words: the GitHub report
+/// puts it into Markdown.
 pub fn footer(report: &ScanReport) -> String {
     let n = report.findings.len();
     let noun = if n == 1 { "finding" } else { "findings" };
@@ -122,14 +128,40 @@ pub fn footer(report: &ScanReport) -> String {
     }
     out.push('\n');
     let s = report.suppressed;
-    if s.config + s.inline > 0 {
-        let _ = writeln!(
+    if s.total() > 0 {
+        let _ = write!(
             out,
-            "suppressed: {} (config {}, inline {})",
-            s.config + s.inline,
+            "suppressed: {} (config {}, inline {}",
+            s.total(),
             s.config,
             s.inline
         );
+        if report.baseline.is_some() {
+            let _ = write!(out, ", baseline {}", s.baseline);
+        }
+        out.push_str(")\n");
+    }
+    if let Some(b) = report.baseline.filter(|b| b.fixed > 0) {
+        let _ = writeln!(
+            out,
+            "baseline: {} of {} entries no longer match a finding (fixed, or the line changed); write it again with `git3-audit baseline`",
+            b.fixed, b.entries
+        );
+    }
+    if report.denied_ignores > 0 {
+        let _ = writeln!(
+            out,
+            "failed: {} without rule IDs, not allowed by --deny-blanket-ignores (see the errors on stderr)",
+            count(report.denied_ignores, "ignore comment")
+        );
+    }
+    if let Some(n) = report.unused_ignores {
+        let hint = if n > 0 {
+            " (see the warnings on stderr)"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "unused ignores: {n}{hint}");
     }
     if report.below_confidence > 0 {
         let _ = writeln!(

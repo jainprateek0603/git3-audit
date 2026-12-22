@@ -49,6 +49,7 @@ git3-audit scan --min-git 2.40 .   # oldest Git the suggested fixes must work on
 git3-audit scan --report json .    # JSON instead of text
 git3-audit scan --report human --report sarif=git3.sarif .   # text, plus SARIF 2.1.0 for GitHub code scanning
 git3-audit scan --report github .  # in GitHub Actions: annotations and a step summary
+git3-audit baseline                # accept the current findings, see below
 git3-audit rules                   # list all rules
 git3-audit explain G3701           # why it breaks, fixes, examples, how to ignore it
 ```
@@ -60,6 +61,29 @@ SARIF paths start at the repository root, also when you scan a folder of it. Git
 Upload the file with the `github/codeql-action/upload-sarif` action. It adds the fingerprint GitHub uses to recognise an alert again; an upload through the REST API does not, so alerts can appear twice there.
 
 `--report github` prints the text report, then annotations for the 10 most severe findings of each level (GitHub keeps no more per step), and adds a table of the findings to the step summary. It needs no permissions. Text from the scanned files cannot run workflow commands or add markup. Outside GitHub Actions it prints the same and writes no summary.
+
+### Only new findings
+
+```sh
+git3-audit baseline .                                    # writes ./.git3-audit-baseline.json
+git3-audit scan --baseline .git3-audit-baseline.json .   # hides these, reports and fails on new ones
+```
+
+Commit the file. Findings are recognised again when their lines move, but not when the line itself or the file name changes. Use the same folder and the same `--min-confidence` for both commands. The scan says how many entries no longer match a finding. Run `baseline` again to drop them; this also accepts all new findings, and it prints how many it added and removed. The file is only read when you name it with `--baseline`.
+
+### Only some files
+
+`--files-from FILE` scans only the files in a list; `-` reads it from stdin:
+
+```sh
+git diff --name-only -z origin/main... | git3-audit scan --files-from - .
+```
+
+One path per line, or separated by NUL. Paths are relative to the scanned folder (for a subfolder use `git diff --relative`) or absolute; `\` works on Windows. Deleted files are skipped and counted. Paths outside the scanned folder are never read, and ignore files such as `.gitignore` still apply.
+
+### Check the ignores
+
+`--report-unused-ignores` warns about ignore comments and `[[ignore]]` entries in `.git3-audit.toml` that match no finding. It does not change the exit code. `--deny-blanket-ignores` exits 1 when an ignore comment names no rule, whatever `--fail-on` says.
 
 All rules: [docs/rules](docs/rules/README.md).
 

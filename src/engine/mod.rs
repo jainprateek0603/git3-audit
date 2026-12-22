@@ -1,7 +1,7 @@
 //! Scan engine: discover → load → classify → prefilter → extract → analyze →
 //! rules → findings (policy, suppression). Output is deterministic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use std::panic::{self, AssertUnwindSafe};
@@ -10,11 +10,12 @@ use rayon::prelude::*;
 
 use crate::analyze;
 use crate::classify::{self, FileKind};
-use crate::config::Policy;
+use crate::config::{IgnoreUse, Policy};
 use crate::discover::{self, DiscoverOptions, TreeFact};
 use crate::extract::{self, Extracted};
-use crate::rules::{self, FileCtx, Finding, Rule, Sink, UnitCtx};
+use crate::rules::{self, FileCtx, Finding, Rule, Severity, Sink, UnitCtx};
 use crate::source::Source;
+use crate::suppress::baseline;
 use crate::{Error, source};
 
 mod findings;
@@ -23,6 +24,12 @@ mod sourced;
 
 pub use prefilter::{DEFAULT_ANCHORS, Prefilter};
 pub use sourced::{Inherited, Sourced};
+
+/// Diagnostic codes of `--report-unused-ignores` and `--deny-blanket-ignores`.
+const UNUSED_IGNORE: &str = "unused-ignore";
+const DENIED_IGNORE: &str = "denied-ignore";
+/// Listed paths outside the scan root that are named one by one.
+const OUTSIDE_MAX: usize = 20;
 
 /// Options for one scan.
 #[derive(Debug, Clone)]
@@ -50,6 +57,24 @@ pub struct Suppressed {
     pub config: usize,
     /// `git3-audit: ignore[…]` directives.
     pub inline: usize,
+    /// Known findings, listed in the baseline.
+    pub baseline: usize,
+}
+
+impl Suppressed {
+    pub fn total(self) -> usize {
+        self.config + self.inline + self.baseline
+    }
+}
+
+/// What a baseline did in one scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BaselineUse {
+    pub entries: usize,
+    /// Entries whose finding is gone, because it was fixed, its line changed
+    /// or the file was removed. Entries for rules that are off and files that
+    /// were not read do not count.
+    pub fixed: usize,
 }
 
 /// A finding that policy removed, and why.
@@ -65,6 +90,7 @@ pub struct SuppressedFinding {
 pub enum SuppressedBy {
     Config,
     Inline,
+    Baseline,
 }
 
 /// Result of one scan.
@@ -98,6 +124,12 @@ pub struct ScanReport {
     pub suppressed: Suppressed,
     /// The findings counted in `suppressed`, in the same order as `findings`.
     pub suppressed_findings: Vec<SuppressedFinding>,
+    /// With `--baseline` only.
+    pub baseline: Option<BaselineUse>,
+    /// With `--report-unused-ignores` only: how many (each has a diagnostic).
+    pub unused_ignores: Option<usize>,
+    /// Ignores that `--deny-blanket-ignores` rejects; any makes `scan` exit 1.
+    pub denied_ignores: usize,
     /// Findings under `min_confidence` (not shown).
     pub below_confidence: usize,
     /// Rules that ran (enabled by policy), and rules the config turned off.
@@ -111,9 +143,20 @@ pub struct ScanReport {
 /// A diagnostic attached to a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiag {
+    /// Empty when it is about no file in the tree.
     pub path: String,
     pub code: &'static str,
     pub message: String,
+}
+
+impl FileDiag {
+    pub fn level(&self) -> Severity {
+        match self.code {
+            "internal" | DENIED_IGNORE => Severity::Error,
+            UNUSED_IGNORE | "outside-root" => Severity::Warning,
+            _ => Severity::Note,
+        }
+    }
 }
 
 /// A file ready for extraction.
@@ -151,6 +194,12 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
     for (skip, n) in &found.skipped {
         *report.skipped.entry(skip.as_str()).or_default() += n;
     }
+    if let Some(list) = &options.discover.only {
+        report.diagnostics.extend(outside_root(&list.outside));
+    }
+    let mut baseline_seen = BTreeSet::new();
+    let mut ignores_used = IgnoreUse::new();
+    let mut scanned = BTreeSet::new();
     let pre = Prefilter::default();
     let max = options.discover.max_file_bytes;
     let outcomes: Vec<Outcome> = found
@@ -168,6 +217,7 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
             Outcome::Skipped(reason) => *report.skipped.entry(reason).or_default() += 1,
             Outcome::Scanned(f) => {
                 report.files_scanned += 1;
+                scanned.insert(cand.rel.as_str());
                 *report.by_kind.entry(f.kind.name()).or_default() += 1;
                 report.lossy += usize::from(f.lossy);
                 match f.extracted {
@@ -189,6 +239,9 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
                         }
                         report.suppressed.config += stats.removed.config;
                         report.suppressed.inline += stats.removed.inline;
+                        report.suppressed.baseline += stats.removed.baseline;
+                        baseline_seen.extend(stats.baseline_seen);
+                        ignores_used.extend(stats.ignores_used);
                         report.below_confidence += stats.removed.below_confidence;
                         report.findings.extend(stats.findings);
                         report.suppressed_findings.extend(stats.suppressed);
@@ -205,6 +258,26 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
             }
         }
     }
+    if let Some(known) = &policy.baseline {
+        let list = options.discover.only.as_ref();
+        let fixed = known.entries().iter().enumerate().filter(|(i, e)| {
+            !baseline_seen.contains(i)
+                && rules.iter().any(|r| r.meta().code == e.code)
+                && list.is_none_or(|l| l.contains(&e.path))
+                && (scanned.contains(e.path.as_str()) || baseline::is_gone(&options.root, &e.path))
+        });
+        report.baseline = Some(BaselineUse {
+            entries: known.entries().len(),
+            fixed: fixed.count(),
+        });
+    }
+    if policy.report_unused_ignores {
+        let diags = unused_config_ignores(options, &ignores_used, &report.diagnostics);
+        report.diagnostics.extend(diags);
+    }
+    let count = |code| report.diagnostics.iter().filter(|d| d.code == code).count();
+    report.denied_ignores = count(DENIED_IGNORE);
+    report.unused_ignores = policy.report_unused_ignores.then(|| count(UNUSED_IGNORE));
     // Candidates are path-sorted and each file's findings are sorted: the
     // concatenation is already in report order.
     debug_assert!(
@@ -216,9 +289,70 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
     Ok(report)
 }
 
+fn outside_root(paths: &[String]) -> Vec<FileDiag> {
+    let diag = |message| FileDiag {
+        path: String::new(),
+        code: "outside-root",
+        message,
+    };
+    let mut out: Vec<FileDiag> = paths
+        .iter()
+        .take(OUTSIDE_MAX)
+        .map(|p| diag(format!("listed path is not below the scan root: {p}")))
+        .collect();
+    if paths.len() > OUTSIDE_MAX {
+        out.push(diag(format!(
+            "{} more listed paths are not below the scan root",
+            paths.len() - OUTSIDE_MAX
+        )));
+    }
+    out
+}
+
+fn unused_config_ignores(
+    options: &ScanOptions,
+    used: &IgnoreUse,
+    diagnostics: &[FileDiag],
+) -> Vec<FileDiag> {
+    let policy = &options.policy;
+    let Some(config) = policy.config_path.as_deref() else {
+        return Vec::new();
+    };
+    // A path in the tree, or else the name in the message.
+    let rel = discover::rel_to_root(&options.root, config);
+    let prefix = match rel {
+        Some(_) => String::new(),
+        None => format!("{}: ", config.display()),
+    };
+    let diag = |code, message| FileDiag {
+        path: rel.clone().unwrap_or_default(),
+        code,
+        message: format!("{prefix}{message}"),
+    };
+    if options.discover.only.is_some() {
+        // An entry may be for a file that is not in the list.
+        let text = "unused [[ignore]] entries are not reported, because --files-from reads only a part of the tree";
+        return policy
+            .has_path_ignores()
+            .then(|| diag("not-checked", text.to_string()))
+            .into_iter()
+            .collect();
+    }
+    let crashed: Vec<&str> = diagnostics
+        .iter()
+        .filter(|d| d.code == "internal")
+        .map(|d| d.path.as_str())
+        .collect();
+    policy
+        .unused_ignores(used, &crashed)
+        .into_iter()
+        .map(|message| diag(UNUSED_IGNORE, message))
+        .collect()
+}
+
 enum Outcome {
     Skipped(&'static str),
-    Scanned(Scanned),
+    Scanned(Box<Scanned>),
     Panicked(String),
 }
 
@@ -239,6 +373,8 @@ struct Stats {
     suppressed: Vec<SuppressedFinding>,
     removed: findings::Removed,
     diags: Vec<extract::Diag>,
+    baseline_seen: Vec<usize>,
+    ignores_used: IgnoreUse,
 }
 
 fn process(
@@ -252,7 +388,7 @@ fn process(
     match load(cand, max) {
         Ok(f) => {
             let sourced = Sourced::new(Some(root), &f.rel, f.kind, &f.source.text, max);
-            Outcome::Scanned(check(&f, &sourced, pre, rules, policy))
+            Outcome::Scanned(Box::new(check(&f, &sourced, pre, rules, policy)))
         }
         Err(reason) => Outcome::Skipped(reason),
     }
@@ -320,11 +456,15 @@ fn check(
                 rule.check_unit(&ctx, &uctx, &mut sink);
             }
         }
-        let done = findings::finish(&f.rel, &f.source, &ex.units, sink.hits, rules, policy);
+        let done = findings::finish(
+            &f.rel, f.kind, &f.source, &ex.units, sink.hits, rules, policy,
+        );
         stats.findings = done.findings;
         stats.suppressed = done.suppressed;
         stats.removed = done.removed;
         stats.diags = done.diags;
+        stats.baseline_seen = done.baseline_seen;
+        stats.ignores_used = done.ignores_used;
         (ex, stats)
     });
     Scanned {
@@ -592,7 +732,8 @@ mod policy_tests {
             r.suppressed,
             Suppressed {
                 config: 1,
-                inline: 2
+                inline: 2,
+                baseline: 0
             }
         );
         let f = &r.findings[0];
@@ -679,6 +820,131 @@ mod policy_tests {
     }
 
     #[test]
+    fn unused_and_denied_directives() {
+        let dir = tree(&[
+            (
+                "a.sh",
+                "git init a # git3-audit: ignore[G3998, G3101] one ID too many\n\
+                 # git3-audit: ignore\n\
+                 git init b\n\
+                 git log # git3-audit: ignore[test-init, G9999]\n",
+            ),
+            ("b.sh", "# git3-audit: ignore-file\ngit log\n"),
+            // Tests and documentation, except for the last line.
+            (
+                "c.rs",
+                "//! x # git3-audit: ignore\nconst A: &str = \"\n # git3-audit: ignore\n\";\n// git3-audit: ignore\n",
+            ),
+        ]);
+        let run = |unused, deny| {
+            let mut o = ScanOptions::new(dir.path());
+            o.policy.report_unused_ignores = unused;
+            o.policy.deny_blanket_ignores = deny;
+            let r = scan_with(&o, &[&RULE]).unwrap();
+            assert_eq!(r.suppressed.inline, 2, "still applied");
+            let d: Vec<String> = r
+                .diagnostics
+                .iter()
+                .map(|d| format!("{} {} {}", d.path, d.level(), d.message))
+                .collect();
+            (r.unused_ignores, r.denied_ignores, d)
+        };
+        let (unused, denied, d) = run(true, false);
+        assert_eq!((unused, denied), (Some(4), 0));
+        assert_eq!(
+            d,
+            [
+                "a.sh note line 2: ignore without rule IDs hides every rule; name them: ignore[G3xyy]",
+                // G3101 did not run here, so nothing is said about it.
+                "a.sh warning line 4: ignore[test-init] matches no finding",
+                "a.sh warning line 4: ignore[G9999] names no known rule",
+                "b.sh warning line 1: this ignore-file matches no finding",
+                "c.rs warning line 5: this ignore matches no finding",
+            ]
+        );
+        let (unused, denied, d) = run(false, true);
+        assert_eq!((unused, denied), (None, 3));
+        assert_eq!(
+            d,
+            [
+                "a.sh error line 2: ignore without rule IDs is not allowed; name them: ignore[G3xyy]",
+                "b.sh error line 1: ignore-file without rule IDs is not allowed; name them: ignore-file[G3xyy]",
+                "c.rs error line 5: ignore without rule IDs is not allowed; name them: ignore[G3xyy]",
+            ]
+        );
+    }
+
+    /// An ignore that only repeats another one is not unused: a user who
+    /// removes both would see the finding.
+    #[test]
+    fn overlapping_ignores_are_in_use() {
+        let dir = tree(&[(
+            "a.sh",
+            "# git3-audit: ignore-file[G3998]\ngit init # git3-audit: ignore[G3998]\n",
+        )]);
+        std::fs::write(
+            dir.path().join("c.toml"),
+            "[[ignore]]\npaths = [\"a.sh\"]\n[[ignore]]\npaths = [\"*.sh\"]\n",
+        )
+        .unwrap();
+        let config = crate::config::ConfigSource::File(dir.path().join("c.toml"));
+        let over = crate::config::Overrides {
+            report_unused_ignores: true,
+            ..Default::default()
+        };
+        let mut o = ScanOptions::new(dir.path());
+        o.policy = Policy::resolve(dir.path(), &config, &over, &[&RULE])
+            .unwrap()
+            .0;
+        let r = scan_with(&o, &[&RULE]).unwrap();
+        assert_eq!((r.unused_ignores, r.suppressed.config), (Some(0), 1));
+    }
+
+    #[test]
+    fn baseline_hides_known_findings() {
+        let dir = tree(&[
+            ("a.sh", "git init x\ngit init x\n"),
+            ("b.sh", "git init y\n"),
+            ("gone.sh", "git init z\n"),
+            ("low.sh", "git init w\n"),
+        ]);
+        let known = crate::suppress::baseline::Baseline::new(&run(&dir, "", None).findings);
+        assert_eq!(known.entries().len(), 5);
+        let scan = |toml: &str, list: Option<&str>| {
+            let cfg = Config::parse(toml, "t.toml").unwrap();
+            let mut o = ScanOptions::new(dir.path());
+            o.policy = Policy::from_config(&cfg, "t.toml", &[&RULE]).unwrap().0;
+            o.policy.baseline = Some(known.clone());
+            o.discover.only =
+                list.map(|l| discover::FileList::parse(l.as_bytes(), dir.path()).unwrap());
+            let r = scan_with(&o, &[&RULE]).unwrap();
+            let new: Vec<_> = r
+                .findings
+                .iter()
+                .map(|f| format!("{}:{}", f.path, f.start.line))
+                .collect();
+            (new, r.suppressed.baseline, r.baseline.unwrap().fixed)
+        };
+        assert_eq!(scan("", None), (vec![], 5, 0));
+        // Moved, one more of the same, one on a changed line, one file gone.
+        let w = |p: &str, t: &str| std::fs::write(dir.path().join(p), t).unwrap();
+        w("a.sh", "echo\n\ngit init x\n  git init x\ngit init x\n");
+        w("b.sh", "git init y2\n");
+        std::fs::remove_file(dir.path().join("gone.sh")).unwrap();
+        let new = || vec!["a.sh:5".to_string(), "b.sh:1".into()];
+        assert_eq!(scan("", None), (new(), 3, 2));
+        // Only the listed files count, a deleted one included.
+        assert_eq!(scan("", Some("b.sh\n")), (vec!["b.sh:1".into()], 0, 1));
+        assert_eq!(scan("", Some("gone.sh\n")), (vec![], 0, 1));
+        // Not fixed: the rule is off, or an ignore hides the finding.
+        assert_eq!(scan("[rules]\nG3998 = \"off\"\n", None), (vec![], 0, 0));
+        assert_eq!(
+            scan("[[ignore]]\npaths = [\"low.sh\"]\n", None),
+            (new(), 2, 2)
+        );
+    }
+
+    #[test]
     fn report_snapshots() {
         let dir = fixture();
         let r = run(&dir, "", None);
@@ -713,8 +979,13 @@ mod policy_tests {
             serde_json::from_str(include_str!("../../docs/schema/report-v1.json")).unwrap();
         let dir = fixture();
         std::fs::write(dir.path().join("bad.sh"), b"git init \xff\n").unwrap();
-        let r = run(&dir, "min_confidence = \"low\"\n", None);
+        let mut r = run(&dir, "min_confidence = \"low\"\n", None);
         assert!(!r.findings.is_empty());
+        r.baseline = Some(BaselineUse {
+            entries: 1,
+            fixed: 1,
+        });
+        r.unused_ignores = Some(0);
         let mut v: serde_json::Value =
             serde_json::from_str(&crate::report::json::render(&r)).unwrap();
         crate::report::json::validate(&schema, &schema, &v, "$").unwrap();

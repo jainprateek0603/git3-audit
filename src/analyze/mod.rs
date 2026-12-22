@@ -132,6 +132,17 @@ pub fn code_literals(lang: crate::classify::CodeLang, src: &str) -> Vec<CodeLite
         .collect()
 }
 
+/// Strings, regex literals and comments of source code in `lang`.
+pub(crate) fn code_opaque(lang: crate::classify::CodeLang, src: &str) -> Vec<Span> {
+    let mut out = Vec::new();
+    for t in code_lex::tokenize_with(lang, src, &mut out) {
+        if let code_lex::Tok::Str(code_lex::Lit { span, .. }) | code_lex::Tok::Regex(span) = t {
+            out.push(span);
+        }
+    }
+    out
+}
+
 /// Analyse one region.
 pub fn analyze_region(region: &Region) -> Facts {
     let (commands, redirects, tests, quality) = match region.lang {

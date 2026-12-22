@@ -30,9 +30,9 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "findings", "by_severity", "suppressed", "below_confidence", "rules_run", "rules_off",
-        "files_scanned", "partly_parsed", "by_kind", "skipped", "no_git_reference", "lossy_utf8",
-        "git_calls", "git_calls_degraded", "git_calls_dynamic"
+        "findings", "by_severity", "suppressed", "baseline", "unused_ignores", "denied_ignores",
+        "below_confidence", "rules_run", "rules_off", "files_scanned", "partly_parsed",
+        "by_kind", "skipped", "no_git_reference", "lossy_utf8", "git_calls", "git_calls_degraded", "git_calls_dynamic"
       ],
       "properties": {
         "findings": { "type": "integer" },
@@ -49,12 +49,25 @@
         "suppressed": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["config", "inline"],
+          "required": ["config", "inline", "baseline"],
           "properties": {
             "config": { "type": "integer" },
-            "inline": { "type": "integer" }
+            "inline": { "type": "integer" },
+            "baseline": { "type": "integer", "description": "known findings, hidden by --baseline" }
           }
         },
+        "baseline": {
+          "type": ["object", "null"],
+          "description": "null without --baseline",
+          "additionalProperties": false,
+          "required": ["entries", "fixed"],
+          "properties": {
+            "entries": { "type": "integer" },
+            "fixed": { "type": "integer", "description": "entries that no longer match a finding" }
+          }
+        },
+        "unused_ignores": { "type": ["integer", "null"], "description": "null without --report-unused-ignores; see diagnostics" },
+        "denied_ignores": { "type": "integer", "description": "ignores rejected by --deny-blanket-ignores; any makes scan exit 1" },
         "below_confidence": { "type": "integer" },
         "rules_run": { "type": "integer" },
         "rules_off": { "type": "integer", "description": "turned off in the config" },
@@ -75,9 +88,10 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["path", "code", "message"],
+        "required": ["level", "path", "code", "message"],
         "properties": {
-          "path": { "type": "string" },
+          "level": { "type": "string", "enum": ["error", "warning", "note"] },
+          "path": { "type": "string", "description": "empty when it is about no file in the tree" },
           "code": { "type": "string" },
           "message": { "type": "string" }
         }

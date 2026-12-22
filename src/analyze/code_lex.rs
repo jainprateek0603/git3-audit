@@ -37,6 +37,11 @@ pub(super) struct Lit {
 }
 
 pub(super) fn tokenize(lang: CodeLang, src: &str) -> Vec<Tok> {
+    tokenize_with(lang, src, &mut Vec::new())
+}
+
+/// [`tokenize`], and where the comments are.
+pub(super) fn tokenize_with(lang: CodeLang, src: &str, comments: &mut Vec<Span>) -> Vec<Tok> {
     use CodeLang::*;
     let b = src.as_bytes();
     let hash = matches!(lang, Python | Ruby | Perl | Php);
@@ -51,13 +56,17 @@ pub(super) fn tokenize(lang: CodeLang, src: &str) -> Vec<Tok> {
             i += 1;
             continue;
         } else if (hash && c == b'#') || (slash && b[i..].starts_with(b"//")) {
+            let start = i;
             i = b[i..]
                 .iter()
                 .position(|x| *x == b'\n')
                 .map_or(b.len(), |k| i + k);
+            comments.push(start..i);
             continue;
         } else if slash && b[i..].starts_with(b"/*") {
+            let start = i;
             i = src[i + 2..].find("*/").map_or(b.len(), |k| i + k + 4);
+            comments.push(start..i);
             continue;
         } else if c == b'/'
             && matches!(lang, JavaScript | Groovy | Ruby | Perl)

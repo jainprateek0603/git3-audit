@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jainprateek0603/git3-audit/docs/schema/baseline-v1.json",
+  "title": "git3-audit baseline, schema_version 1",
+  "description": "Written by `git3-audit baseline`, read by `git3-audit scan --baseline`. Sorted by path, code and fingerprint.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "schema_version", "findings"],
+  "properties": {
+    "kind": { "type": "string", "enum": ["git3-audit-baseline"] },
+    "schema_version": { "type": "integer", "enum": [1] },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "code", "fingerprint"],
+        "properties": {
+          "path": { "type": "string", "description": "scan-root relative, `/` separated" },
+          "code": { "type": "string" },
+          "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "same as in the JSON report" }
+        }
+      }
+    }
+  }
+}
