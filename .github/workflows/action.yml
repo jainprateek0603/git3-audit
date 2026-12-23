@@ -91,6 +91,50 @@ jobs:
         with:
           version: 0.0.0
           path: ${{ runner.temp }}/good
+      # The command must see the defaults and none of the tokens of the workflow.
+      - name: the action simulates Git 3.0
+        id: simulate
+        uses: ./
+        env:
+          GH_TOKEN: must-not-arrive
+          GITHUB_TOKEN: must-not-arrive
+        with:
+          binary: ${{ steps.bin.outputs.path }}
+          path: ${{ runner.temp }}/good
+          simulate: |
+            [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]
+            git init -q "$RUNNER_TEMP/sim"
+            cd "$RUNNER_TEMP/sim"
+            [ "$(git rev-parse --show-object-format)" = sha256 ]
+            [ "$(git rev-parse --show-ref-format)" = reftable ]
+            # Not checked: a runner image may set init.defaultBranch itself.
+            git symbolic-ref --short HEAD
+      - name: the action fails when Git 3.0 breaks the command
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          binary: ${{ steps.bin.outputs.path }}
+          path: ${{ runner.temp }}/good
+          simulate-only: sha256
+          simulate-compare: true
+          simulate: |
+            rm -rf "$RUNNER_TEMP/cmp"
+            git init -q "$RUNNER_TEMP/cmp"
+            git -C "$RUNNER_TEMP/cmp" rev-parse --show-object-format | tee -a "$RUNNER_TEMP/formats"
+            [ "$(tail -n 1 "$RUNNER_TEMP/formats")" = sha1 ]
+      # Downloads the published image; on the other systems it must be refused.
+      - name: the action simulates with git-next
+        id: gitnext
+        continue-on-error: ${{ runner.os != 'Linux' }}
+        uses: ./
+        with:
+          binary: ${{ steps.bin.outputs.path }}
+          path: ${{ runner.temp }}/good
+          simulate-git: git-next
+          simulate: |
+            git version
+            if git whatchanged -h 2>&1 | grep -i usage; then exit 1; fi
       - name: check the results
         env:
           GOOD: ${{ steps.good.outputs.exit-code }}
@@ -98,6 +142,9 @@ jobs:
           BAD: ${{ steps.bad.outcome }}
           NORELEASE: ${{ steps.norelease.outcome }}
           NORELEASE_CODE: ${{ steps.norelease.outputs.exit-code }}
+          SIMULATE: ${{ steps.simulate.outputs.simulate-exit-code }}/${{ steps.simulate.outputs.simulate-result }}
+          BROKEN: ${{ steps.broken.outcome }}
+          GITNEXT: ${{ steps.gitnext.outcome }}
         run: |
           echo "good: $GOOD, bad: $BAD, no release: $NORELEASE/$NORELEASE_CODE"
           [ "$GOOD" = 0 ]
@@ -105,6 +152,12 @@ jobs:
           [ "$BAD" = failure ]
           [ "$NORELEASE" = failure ]
           [ -z "$NORELEASE_CODE" ]
+          echo "simulate: $SIMULATE, broken: $BROKEN, git-next: $GITNEXT"
+          [ "$SIMULATE" = 0/passed ]
+          [ "$BROKEN" = failure ]
+          [ "$(tr -d '\r' <"$RUNNER_TEMP/formats" | paste -sd ' ' -)" = "sha1 sha256" ]
+          if [ "$RUNNER_OS" = Linux ]; then want=success; else want=failure; fi
+          [ "$GITNEXT" = "$want" ]
 
   # This repository with its own config: also tests the upload. In a pull
   # request, config-from-base runs instead; a pull request from a fork has no

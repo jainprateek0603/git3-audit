@@ -4,6 +4,10 @@
 # Where releases come from and which workflow must have signed them.
 export REPO=jainprateek0603/git3-audit
 export SIGNER_WORKFLOW=$REPO/.github/workflows/release.yml
+# docker/git-next, published by git-next.yml (Linux x64). The digest decides
+# what is downloaded, the tag is for people. After a new Git tag, copy the
+# digest from the summary of the publish job.
+export GIT_NEXT_IMAGE=ghcr.io/jainprateek0603/git-next:2.98.0-rc1@sha256:32f330f987ccc21971fcec417a306434e6fab33554109c1fff9277fc1b615d86
 
 # Escape a value for a workflow command, so that it cannot start another one.
 escape() {

@@ -199,11 +199,15 @@ Before the scan it checks the SHA-256 checksum of the download and, with `gh att
 | `config-from-base` | `false` | in a pull request or merge queue, read the config and the baseline from the base commit |
 | `inline-ignores` | `true` | `false` ignores the ignore comments |
 | `report-unused-ignores`, `deny-blanket-ignores` | `false` | see [Check the ignores](#check-the-ignores) |
+| `simulate` | none | command to run with the defaults of Git 3.0, see [below](#simulate-git-30-in-the-action) |
+| `simulate-only`, `simulate-without` | all defaults | `sha256`, `reftable`, `main`, `bare`, separated by commas |
+| `simulate-compare` | `false` | run the command twice, first as it is today |
+| `simulate-git` | none | `git-next`, or the path of a Git with the 3.0 behaviour |
 | `version` | that of the action | another release |
 | `binary` | none | run this binary; nothing is downloaded or verified |
-| `token` | `github.token` | for the attestation check and `config-from-base`; the scan does not get it |
+| `token` | `github.token` | for the attestation check and `config-from-base`; the scan and the simulated command do not get it |
 
-Outputs: `exit-code` (0 or 1), `sarif-file` (always written) and `binary`.
+Outputs: `exit-code` (0 or 1), `sarif-file` (always written), `simulate-exit-code`, `simulate-result` (`passed` or `failed`) and `binary`.
 
 **Permissions.** `contents: read` is enough. `sarif: true` also needs `security-events: write`, and a public repository or a GitHub Code Security licence. The token of a pull request from a fork is read-only, so skip the upload there:
 
@@ -218,6 +222,30 @@ permissions:
 ```
 
 **Changes you do not trust.** A pull request can hide its own findings with an ignore comment, or by changing the config or the baseline. `config-from-base: true` with `inline-ignores: false` prevents both. A config or baseline that the base commit does not have is then not used at all. The workflow file itself still comes from the pull request.
+
+#### Simulate Git 3.0 in the Action
+
+`simulate` runs a command after the scan, as [`git3-audit simulate`](#run-your-tests-with-git-30-defaults) does:
+
+```yaml
+on: [push, pull_request]   # not pull_request_target
+# …
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jainprateek0603/git3-audit@v0.1.0
+        with:
+          simulate: |
+            make
+            make test
+          simulate-compare: true
+```
+
+The command is a Bash script, like `run` with `shell: bash`, and starts in the workspace. Its failure fails the job, also when the scan finds nothing, and has its own message. The scan result is reported either way. The step summary shows the command, the result and the defaults that were simulated. With `simulate-compare: true` the command runs twice, so it must clean up after itself. The job then fails when only the run with the new defaults fails, and also when both fail, because that says nothing about Git 3.0.
+
+**It runs your command, so use it only for code you trust.** The action refuses `simulate` for the events `pull_request_target`, `workflow_run` and `issue_comment`, which have access to the secrets of the repository also when the code comes from a fork. The command gets no token: `GITHUB_TOKEN`, `GH_TOKEN` and the variables for OIDC are removed, also when your workflow sets them. Other variables stay, so do not put secrets there. `actions/checkout` keeps its token on disk for later Git calls; `persist-credentials: false` prevents that. What the command writes to `$GITHUB_ENV`, `$GITHUB_PATH`, `$GITHUB_OUTPUT` or `$GITHUB_STEP_SUMMARY` is dropped.
+
+`simulate-git: git-next` also covers the commands that Git 3.0 removes. It takes a preview Git from the image [git-next](docker/git-next/README.md), which is fixed by its digest, and installs it in `/opt/git-next`. This needs Linux x64 with Docker, glibc 2.38 (`ubuntu-24.04` or later) and root or `sudo` without a password, as on GitHub's runners. On other systems, leave the input empty or name a Git you have built.
 
 ### GitLab CI
 

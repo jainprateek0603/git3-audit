@@ -13,6 +13,29 @@ check_bool inline-ignores "$INPUT_INLINE_IGNORES"
 check_bool report-unused-ignores "$INPUT_REPORT_UNUSED_IGNORES"
 check_bool deny-blanket-ignores "$INPUT_DENY_BLANKET_IGNORES"
 check_bool sarif "$INPUT_SARIF"
+check_bool simulate-compare "$INPUT_SIMULATE_COMPARE"
+if [ -n "$INPUT_SIMULATE" ]; then
+  # These events run with the secrets and the write token of the repository,
+  # often on code from somebody else (threat T10).
+  case $EVENT_NAME in
+    pull_request_target | workflow_run | issue_comment)
+      fail "input simulate is refused for the event $EVENT_NAME: it would run code from a pull request with access to the secrets of this repository. Use the event pull_request"
+      ;;
+    '') fail "input simulate: the event of this workflow is unknown" ;;
+  esac
+  [[ $INPUT_SIMULATE == *[![:space:]]* ]] || fail "input simulate holds no command"
+  if [ -n "$INPUT_SIMULATE_ONLY" ] && [ -n "$INPUT_SIMULATE_WITHOUT" ]; then
+    fail "the inputs simulate-only and simulate-without exclude each other"
+  fi
+  if [ -n "$INPUT_SIMULATE_GIT" ] && [ -n "$INPUT_SIMULATE_ONLY$INPUT_SIMULATE_WITHOUT" ]; then
+    fail "simulate-only and simulate-without do not work with simulate-git, whose defaults are compiled in"
+  fi
+  if [ "$INPUT_SIMULATE_GIT" = git-next ] && [ "$RUNNER_OS/$RUNNER_ARCH" != Linux/X64 ]; then
+    fail "simulate-git: git-next exists only for Linux X64, not for $RUNNER_OS $RUNNER_ARCH; leave simulate-git empty to simulate the defaults with the installed Git"
+  fi
+elif [ -n "$INPUT_SIMULATE_ONLY$INPUT_SIMULATE_WITHOUT$INPUT_SIMULATE_GIT" ] || [ "$INPUT_SIMULATE_COMPARE" = true ]; then
+  fail "an input simulate-… is set, but simulate names no command"
+fi
 
 if [ -n "$INPUT_BINARY" ]; then
   [ -f "$INPUT_BINARY" ] || fail "input binary: no such file: $INPUT_BINARY"
@@ -27,7 +50,9 @@ if [ -z "$version" ]; then
   version=$(sed -n '/^version = "/{s/^version = "\(.*\)"$/\1/p;q;}' "$here/../Cargo.toml")
 fi
 # The version becomes part of a URL and of a Git ref.
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
+# The pattern is in a variable, because bash 3.2 can stumble over its brackets.
+pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+[[ $version =~ $pattern ]] ||
   fail "input version must look like 0.1.0, not '$version'"
 
 target=$(target_for "$RUNNER_OS" "$RUNNER_ARCH") ||

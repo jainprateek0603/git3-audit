@@ -2,6 +2,10 @@ name: git-next
 
 # Builds docker/git-next (upstream Git with WITH_BREAKING_CHANGES=YesPlease) and
 # publishes ghcr.io/<owner>/git-next:<version>. Pull requests build only.
+#
+# Every run also packs /opt/git-next of that image as a Linux x64 tarball, with
+# the source it was built from. Only a run by hand on main with `release`
+# publishes them, as a GitHub release of its own. UNTESTED until that is done.
 
 on:
   push:
@@ -10,6 +14,11 @@ on:
   pull_request:
     paths: [docker/git-next/**, .github/workflows/git-next.yml]
   workflow_dispatch:
+    inputs:
+      release:
+        description: Attest the tarball and publish it as the release git-next-<version>
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +36,7 @@ jobs:
       packages: write
     outputs:
       image: ${{ steps.meta.outputs.image }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +47,7 @@ jobs:
           [ -n "$tag" ] || { echo "no GIT_TAG in Dockerfile" >&2; exit 1; }
           owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           echo "image=ghcr.io/$owner/git-next:$tag" >>"$GITHUB_OUTPUT"
+          echo "version=$tag" >>"$GITHUB_OUTPUT"
       - name: build
         run: docker build --pull -t "${{ steps.meta.outputs.image }}" docker/git-next
       - name: smoke test
@@ -50,10 +61,80 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.meta.outputs.image }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push "${{ steps.meta.outputs.image }}"
           docker logout ghcr.io
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          echo "Published \`$IMAGE@${digest#*@}\`. To use it in the Action, set \`GIT_NEXT_IMAGE\` in \`action/lib.sh\`." >>"$GITHUB_STEP_SUMMARY"
+      - name: tarball
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -o pipefail
+          commit=$(sed -n 's/^ARG GIT_COMMIT=//p' docker/git-next/Dockerfile | head -n1)
+          mkdir "$RUNNER_TEMP/root" dist
+          id=$(docker create "$IMAGE" true)
+          docker cp "$id:/opt/git-next" "$RUNNER_TEMP/root/"
+          docker rm "$id"
+          name=git-next-$VERSION-x86_64-unknown-linux-gnu.tar.xz
+          tar --sort=name --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/root" -cJf "dist/$name" git-next
+          # The GPL asks for the source next to the binaries.
+          git -c advice.detachedHead=false clone -q --depth 1 --branch "v$VERSION" https://github.com/git/git.git "$RUNNER_TEMP/git"
+          [ "$(git -C "$RUNNER_TEMP/git" rev-parse HEAD)" = "$commit" ]
+          source=git-next-$VERSION-source.tar.xz
+          git -C "$RUNNER_TEMP/git" archive --prefix="git-$VERSION/" HEAD | xz >"dist/$source"
+          cp docker/git-next/Dockerfile docker/git-next/README.md dist/
+          (cd dist && sha256sum -- *.tar.xz >SHA256SUMS && cat SHA256SUMS)
+      - name: the tarball works on the runner
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          sudo tar -C /opt -xJf "dist/git-next-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          export GIT_CONFIG_NOSYSTEM=1
+          /opt/git-next/bin/git init -q "$RUNNER_TEMP/r"
+          [ "$(/opt/git-next/bin/git -C "$RUNNER_TEMP/r" rev-parse --show-object-format)" = sha256 ]
+          [ -s /opt/git-next/share/doc/git-next/COPYING ]
+          [ -s /opt/git-next/share/doc/git-next/SOURCE ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: git-next-tarball
+          path: dist/
+          if-no-files-found: error
+
+  # UNTESTED until the owner starts it. A release of its own that is never
+  # "latest": the installers of git3-audit are found through that name. The tag
+  # looks like a version to release.yml, but a tag made with the token of a
+  # workflow starts no workflow. Do not push such a tag by hand.
+  release:
+    name: release the tarball
+    needs: image
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: git-next-tarball
+          path: dist
+      - run: cd dist && sha256sum -c SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.xz
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          gh release create "git-next-$VERSION" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "git-next $VERSION" \
+            --notes "Upstream Git v$VERSION built with WITH_BREAKING_CHANGES=YesPlease, for tests with the behaviour of Git 3.0. Linux x64, glibc 2.38 or later; unpack in /opt. This is Git, under the GNU GPL version 2, not git3-audit: the source and the build recipe (Dockerfile) are attached."
 
   # Re-verifies docs/upstream/actions-checkout-issue.md with the real action:
   # actions/checkout on a runner whose git is git-next, against this (SHA-1)

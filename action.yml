@@ -58,6 +58,30 @@ inputs:
   sarif-category:
     description: Code scanning category. Give each upload for one commit its own.
     default: git3-audit
+  simulate:
+    description: >-
+      Command to run after the scan with the defaults of Git 3.0, such as your
+      tests: a Bash script, like `run` with `shell: bash`. Its failure fails the
+      job. Only for code you trust; refused for the events pull_request_target,
+      workflow_run and issue_comment.
+    default: ""
+  simulate-only:
+    description: "Simulate only these defaults, separated by commas: sha256, reftable, main, bare."
+    default: ""
+  simulate-without:
+    description: Simulate all defaults but these.
+    default: ""
+  simulate-compare:
+    description: >-
+      Run the command twice, first as it is today, and tell whether Git 3.0 makes
+      the difference. It must clean up after itself.
+    default: "false"
+  simulate-git:
+    description: >-
+      Git with the 3.0 behaviour compiled in: the path of a program named git, or
+      git-next for the image of this project (Linux x64 with Docker). Empty means
+      the installed Git with the new defaults switched on.
+    default: ""
   version:
     description: Release to download, such as 0.1.0. Empty means the version this copy of the action belongs to.
     default: ""
@@ -67,7 +91,7 @@ inputs:
       Nothing is downloaded or verified then.
     default: ""
   token:
-    description: Token for the attestation check and for `config-from-base`. The scan itself never sees it.
+    description: Token for the attestation check and for `config-from-base`. The scan and the simulated command never see it.
     default: ${{ github.token }}
 
 outputs:
@@ -77,6 +101,12 @@ outputs:
   sarif-file:
     description: Path of the SARIF report. It is always written.
     value: ${{ steps.scan.outputs.sarif-file }}
+  simulate-exit-code:
+    description: "Exit status of the simulated command; with `simulate-compare` 0 to 3 for the four outcomes."
+    value: ${{ steps.simulate.outputs.exit-code }}
+  simulate-result:
+    description: "passed or failed; empty without `simulate`."
+    value: ${{ steps.simulate.outputs.result }}
   binary:
     description: Path of the binary that ran.
     value: ${{ steps.install.outputs.binary }}
@@ -95,6 +125,12 @@ runs:
         INPUT_REPORT_UNUSED_IGNORES: ${{ inputs.report-unused-ignores }}
         INPUT_DENY_BLANKET_IGNORES: ${{ inputs.deny-blanket-ignores }}
         INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_SIMULATE: ${{ inputs.simulate }}
+        INPUT_SIMULATE_ONLY: ${{ inputs.simulate-only }}
+        INPUT_SIMULATE_WITHOUT: ${{ inputs.simulate-without }}
+        INPUT_SIMULATE_COMPARE: ${{ inputs.simulate-compare }}
+        INPUT_SIMULATE_GIT: ${{ inputs.simulate-git }}
+        EVENT_NAME: ${{ github.event_name }}
         GH_TOKEN: ${{ inputs.token }}
         # Only for action/test.sh. Empty here, so that a variable of the
         # calling workflow cannot redirect the download.
@@ -144,8 +180,36 @@ runs:
         sarif_file: ${{ steps.scan.outputs.sarif-file }}
         category: ${{ inputs.sarif-category }}
 
+    - name: Fetch git-next
+      id: git-next
+      if: inputs.simulate != '' && inputs.simulate-git == 'git-next'
+      shell: bash
+      env:
+        # Only for action/test.sh, as above.
+        GIT3_AUDIT_TEST_OPT: ""
+      run: bash "$GITHUB_ACTION_PATH/action/git-next.sh"
+
+    # Runs code of the repository: no token here, and simulate.sh removes the
+    # ones that the workflow itself has put into the environment.
+    - name: Simulate Git 3.0
+      id: simulate
+      if: inputs.simulate != ''
+      shell: bash
+      env:
+        BINARY: ${{ steps.install.outputs.binary }}
+        GIT_NEXT: ${{ steps.git-next.outputs.git }}
+        INPUT_SIMULATE: ${{ inputs.simulate }}
+        INPUT_SIMULATE_ONLY: ${{ inputs.simulate-only }}
+        INPUT_SIMULATE_WITHOUT: ${{ inputs.simulate-without }}
+        INPUT_SIMULATE_COMPARE: ${{ inputs.simulate-compare }}
+        INPUT_SIMULATE_GIT: ${{ inputs.simulate-git }}
+      run: bash "$GITHUB_ACTION_PATH/action/simulate.sh"
+
     - name: Result
       shell: bash
       env:
         EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+        INPUT_SIMULATE: ${{ inputs.simulate }}
+        SIMULATE_RESULT: ${{ steps.simulate.outputs.result }}
+        SIMULATE_TEXT: ${{ steps.simulate.outputs.text }}
       run: bash "$GITHUB_ACTION_PATH/action/result.sh"

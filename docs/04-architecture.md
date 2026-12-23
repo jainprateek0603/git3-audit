@@ -514,6 +514,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 - **How.**
   - `docker/git-next/Dockerfile` builds an upstream tag with `make WITH_BREAKING_CHANGES=YesPlease` (Rust enabled; Debian trixie toolchain) into `/opt/git-next`.
   - It is published as `ghcr.io/<owner>/git-next:<tag>` plus a Linux x86_64 tarball.
+  - The tarball is `/opt/git-next` of the image, with the source of that Git next to it. The workflow builds both on every run; the release job is started by hand (2026-12-23: never run). The Action uses the image (§9), which exists.
   - `simulate --git /opt/git-next/bin/git` puts it first on `PATH` and injects nothing, because the 3.0 defaults are compiled in.
   - The file must be named `git`. `GIT_EXEC_PATH` is removed: it belongs to the other Git. `--only` and `--without` do not apply.
   - The tool checks the four defaults and one removal (`git whatchanged`) in a scratch repo, lists what it found and warns when something is missing; the command still runs.
@@ -546,7 +547,7 @@ sequenceDiagram
 - **Action rules:**
   - minimal permissions documented (`contents: read`, plus `security-events: write` only if SARIF);
   - internal actions pinned by SHA;
-  - `simulate` refused under `pull_request_target` (T10);
+  - `simulate` refused under `pull_request_target`, `workflow_run` and `issue_comment` (T10);
   - inputs are never interpolated into shell `${{ }}`; they are passed via `env:`;
   - fail closed: no input skips the verification; without a verified binary there is no scan;
   - the scan step gets no token.
@@ -558,6 +559,14 @@ sequenceDiagram
   - There is no free-form `args` input: splitting it into words is a way in for injected options.
   - `config-from-base` (T9) reads config and baseline of the base commit through the API, because a checkout often has one commit only. A missing file means no config (`--no-config`), never the one of the pull request.
   - Findings do not fail the scan step; a last step does, after the SARIF upload. Exit codes 2 and 3 fail at once and upload nothing.
+- **`simulate` in the Action (2026-12-23):**
+  - Order: scan, SARIF upload, simulation, result. The last step reports findings and a failed simulation separately; either fails the job.
+  - The three refused events run with the secrets and the write token of the base repository, and workflows often check out the pull request there. The check is in the first step, before any download, and needs no list of "safe" repositories. An unknown event is refused too.
+  - The input is a script (`bash -eo pipefail`, from a file), not a list of words: no splitting rules of our own. Bash is named by its path, because the first `bash` on a Windows `PATH` can be WSL.
+  - The step has no token. `simulate.sh` also removes `GITHUB_TOKEN`, `GH_TOKEN`, their Enterprise names and the OIDC and runtime tokens that the workflow or runner put into the environment, and replaces `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`, `GITHUB_STATE` and `GITHUB_STEP_SUMMARY` by scratch files. This is no sandbox: the command has the rights of the runner's user and can read a token that `actions/checkout` left on disk.
+  - A first run with `true` as the command separates errors of the tool from exit statuses of the command and gives the notes for the summary. The summary has the command in a `<pre>` block with `&`, `<` and `>` escaped.
+  - `simulate-compare`: 1 and 2 fail the job (2 answers nothing), 0 and 3 pass.
+  - `simulate-git: git-next` copies `/opt/git-next` out of the image, named by digest in `action/lib.sh`; nothing in the image is run. Git has the path compiled in, so it goes to the same place, with `sudo -n` if needed. An existing `/opt/git-next` is used only when it is identical, and never overwritten.
 - **Release pipeline:**
   - cargo-dist 0.34 targets: `x86_64/aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `x86_64/aarch64-apple-darwin`, `x86_64-pc-windows-msvc`;
   - shell and PowerShell installers, sha256 files;
@@ -608,7 +617,7 @@ assert_eq "$("$GIT" -C r symbolic-ref --short HEAD)" "main"   # plumbing is righ
 | T5 crash | per-file `catch_unwind`; fuzzing |
 | T6/T7/T8 injection | `report/github.rs` escaping + stop-commands; `report/markdown.rs` escaping; `report/human.rs` control-char escaping (tests with hostile fixtures) |
 | T9 suppression abuse | `--no-inline-ignores`, `--config`, unused-ignore report; Action input `config-from-base` |
-| T10 simulate | docs (`--help`, README: trusted code only) + Action guard (with the Action input) |
+| T10 simulate | docs (`--help`, README: trusted code only) + Action guard in `install.sh`: refused events; no tokens for the command (`simulate.sh`) |
 | T11 supply chain | `cargo-deny` (advisories, licences, sources: crates.io only), Dependabot, attestations, SHA-pinned actions, signed tags, minimal deps |
 | T12 corpus | safe tar extraction (reject abs, `..`, links, devices; byte and entry caps) in an isolated, secret-free job |
 | T13 privacy | no network in scan; no telemetry |

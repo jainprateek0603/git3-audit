@@ -13,7 +13,8 @@ if [ -z "$BASE_SHA" ]; then
   set_output found false
   exit 0
 fi
-[[ $BASE_SHA =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "unexpected base commit '$BASE_SHA'"
+pattern='^([0-9a-f]{40}|[0-9a-f]{64})$'
+[[ $BASE_SHA =~ $pattern ]] || fail "unexpected base commit '$BASE_SHA'"
 
 # Path as the API wants it: from the repository root, without `.` parts.
 repo_path() {
