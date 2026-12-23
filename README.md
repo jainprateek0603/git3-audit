@@ -106,7 +106,7 @@ jobs:
 
 It shows findings as annotations and in the step summary, and fails on errors. It runs on Linux, macOS and Windows runners (x64 and ARM64).
 
-Before the scan it checks the SHA-256 checksum of the download and, with `gh attestation verify`, that this repository's release workflow built it from the tag of that version. If one check fails, nothing is unpacked or run and the job fails. No input turns this off. Each version of the action downloads the git3-audit version it belongs to, so pinning the action by SHA pins the tool too. Self-hosted runners need `bash`, `curl` and a recent GitHub CLI (`gh`), and `xz` or `unzip`.
+Before the scan it checks the SHA-256 checksum of the download and, with `gh attestation verify`, that this repository's release workflow built it from the tag of that version. If one check fails, nothing is unpacked or run and the job fails. No input turns this off. Each version of the action downloads the git3-audit version it belongs to, so pinning the action by SHA pins the tool too. Self-hosted runners need `bash`, `curl` and a recent GitHub CLI (`gh`), and `xz` on Linux and macOS.
 
 | Input | Default | |
 |---|---|---|

@@ -665,7 +665,7 @@ mod tests {
         let o = run(t);
         let n = names(&o);
         for want in ["git log", "git branch", "git gc"] {
-            assert!(n.contains(&want.to_string()), "{want} in {n:?}");
+            assert!(n.iter().any(|i| i == want), "{want} in {n:?}");
         }
         assert_eq!(o.1[0].target.raw, "\"$gitdir/HEAD\"");
         // the text shown is the text written, and it stays unknown
@@ -682,7 +682,7 @@ mod tests {
         let o = run(t);
         let n = names(&o);
         for want in ["git init a", "git -C a log", "git fetch", "git gc"] {
-            assert!(n.contains(&want.to_string()), "{want} in {n:?}");
+            assert!(n.iter().any(|i| i == want), "{want} in {n:?}");
         }
         let gc =
             o.0.iter()

@@ -170,9 +170,9 @@ impl<'a> Code<'a> {
 
     fn close(&self, open: usize) -> Option<usize> {
         let mut depth = 0usize;
-        for i in open..self.toks.len().min(open + 200) {
-            if let T::Punct(c, _) = self.toks[i] {
-                match c {
+        for (i, tok) in self.toks.iter().enumerate().skip(open).take(200) {
+            if let T::Punct(c, _) = tok {
+                match *c {
                     b'(' | b'[' | b'{' => depth += 1,
                     b')' | b']' | b'}' => {
                         depth = depth.checked_sub(1)?;

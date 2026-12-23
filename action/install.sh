@@ -82,7 +82,8 @@ gh attestation verify "$archive" \
 
 mkdir unpacked
 case $archive in
-  *.zip) unzip -q "$archive" -d unpacked ;;
+  # The tar of Windows reads zip files; Git Bash often has no unzip.
+  *.zip) "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$archive" -C unpacked ;;
   *) tar -xJf "$archive" -C unpacked ;;
 esac || fail "cannot unpack $archive"
 [ -f "unpacked/$bin" ] || fail "$archive does not contain $bin"
