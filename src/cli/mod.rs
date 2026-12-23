@@ -125,9 +125,10 @@ pub struct ScanArgs {
     /// line, or separated by NUL. Paths are relative to PATH.
     #[arg(long, value_name = "FILE")]
     pub files_from: Option<PathBuf>,
-    /// Report sink, repeatable: human, json, sarif or github, optionally
-    /// `=<file>` (default: human to stdout). `github` prints annotations for
-    /// GitHub Actions and adds a table to `$GITHUB_STEP_SUMMARY`.
+    /// Report sink, repeatable: human, json, sarif, github or gitlab,
+    /// optionally `=<file>` (default: human to stdout). `github` prints
+    /// annotations for GitHub Actions and adds a table to
+    /// `$GITHUB_STEP_SUMMARY`; `gitlab` is a Code Quality report.
     #[arg(long = "report", value_name = "FMT[=PATH]")]
     pub reports: Vec<Sink>,
     /// Category of the SARIF report: keeps several uploads for one commit apart.

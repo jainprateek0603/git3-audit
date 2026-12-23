@@ -145,7 +145,8 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 - [x] Exit-code conventions 125/126/127. Done 2026-12-23: also for wrong options (125), signals (128 + number) and 32-bit statuses on Windows.
 - [ ] Faithful mode: `--git <path>`; Action input `simulate:` using the git-next image or tarball.
   - 2026-12-23: `--git` done and run with git-next 2.98.0-rc1; it warns when the Git lacks the 3.0 defaults or removals. Open: the Action input.
-- [ ] GitLab Code Quality reporter (check which GitLab tier displays it before advertising).
+- [x] GitLab Code Quality reporter (check which GitLab tier displays it before advertising).
+  - 2026-12-23: `--report gitlab[=file]` is done, with a job for `.gitlab-ci.yml` in the README ([architecture §7](04-architecture.md)). Tiers: merge request reports in Free, the pipeline tab from Premium, the Changes view only in Ultimate. Open: not uploaded to a real GitLab project; the README job needs the v0.1.0 release.
 
 ### M5 — Corpus and precision → v0.4.0 · Feb 8 – Mar 5 · 12 pd
 

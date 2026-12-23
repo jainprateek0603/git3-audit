@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
 
-use super::{human, markdown, sentence, text};
+use super::{clip, human, markdown, sentence, text};
 use crate::rules::{Finding, Severity, doc};
 use crate::{Error, ScanReport};
 
@@ -160,24 +160,6 @@ fn message(f: &Finding, prefix: &str) -> String {
         );
     }
     clip(&out, MESSAGE_MAX)
-}
-
-/// At most `max` UTF-16 units, with `…` where it was cut.
-fn clip(s: &str, max: usize) -> String {
-    if s.encode_utf16().count() <= max {
-        return s.to_string();
-    }
-    let mut left = max - 1;
-    let mut out: String = s
-        .chars()
-        .take_while(|c| {
-            let fits = c.len_utf16() <= left;
-            left = left.saturating_sub(c.len_utf16());
-            fits
-        })
-        .collect();
-    out.push('…');
-    out
 }
 
 /// `escapeData` of GitHub's toolkit.

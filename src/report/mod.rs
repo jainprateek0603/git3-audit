@@ -1,4 +1,4 @@
-//! Report sinks: human, json, sarif, github with step summary; gitlab later.
+//! Report sinks: human, json, sarif, github with step summary, gitlab.
 //! Findings go to the sink; diagnostics go to stderr.
 
 use std::path::PathBuf;
@@ -7,6 +7,7 @@ use std::str::FromStr;
 use crate::rules::{Finding, Severity};
 
 pub mod github;
+pub mod gitlab;
 pub mod human;
 pub mod json;
 pub mod markdown;
@@ -20,6 +21,7 @@ pub enum Format {
     Json,
     Sarif,
     Github,
+    Gitlab,
 }
 
 /// `--report <fmt>[=<path>]`: format and destination (stdout when `None`).
@@ -42,12 +44,10 @@ impl FromStr for Sink {
             "json" => Format::Json,
             "sarif" => Format::Sarif,
             "github" => Format::Github,
-            "gitlab" => {
-                return Err(format!("report format {fmt:?} is not implemented yet"));
-            }
+            "gitlab" => Format::Gitlab,
             _ => {
                 return Err(format!(
-                    "unknown report format {fmt:?} (human, json, sarif, github)"
+                    "unknown report format {fmt:?} (human, json, sarif, github, gitlab)"
                 ));
             }
         };
@@ -82,6 +82,24 @@ fn sentence(s: &str) -> String {
     }
 }
 
+/// At most `max` UTF-16 units, with `…` where it was cut.
+fn clip(s: &str, max: usize) -> String {
+    if s.encode_utf16().count() <= max {
+        return s.to_string();
+    }
+    let mut left = max - 1;
+    let mut out: String = s
+        .chars()
+        .take_while(|c| {
+            let fits = c.len_utf16() <= left;
+            left = left.saturating_sub(c.len_utf16());
+            fits
+        })
+        .collect();
+    out.push('…');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,11 +116,6 @@ mod tests {
         assert_eq!("human".parse::<Sink>().unwrap().path, None);
         assert!("json=".parse::<Sink>().is_err());
         assert!("xml".parse::<Sink>().is_err());
-        assert!(
-            "gitlab"
-                .parse::<Sink>()
-                .unwrap_err()
-                .contains("not implemented")
-        );
+        assert_eq!("gitlab".parse::<Sink>().unwrap().format, Format::Gitlab);
     }
 }

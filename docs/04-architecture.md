@@ -417,7 +417,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 | `json` | `schema_version: 1`. Contains `tool{name,version,rules_snapshot}`, `summary`, `findings[]{code,slug,severity,confidence,status,path,start{line,column},end,message,snippet,fix{id,text,replacement,min_git},also[],related[],fingerprint}`, `diagnostics[]` (with `level`). `summary` counts suppressed findings per mechanism, `baseline` entries, and unused and denied ignores. A JSON Schema is published and tested. Frozen at v1.0 |
 | `sarif` | SARIF 2.1.0; mapping below; validated against the vendored official schema ([tests/sarif](../tests/sarif/README.md)) in tests |
 | `github` | `::error\|warning\|notice file=,line=,endLine=,col=,endColumn=,title=::msg` with toolkit escaping. Top 10 per level, severity-sorted, plus a notice with the number not shown. The text report comes first, wrapped in `::stop-commands::<random>` (T6). A markdown table goes to `$GITHUB_STEP_SUMMARY` (escaped, T7). Notes below |
-| `gitlab` | Code Quality JSON (`description, check_name, fingerprint, severity, location.path, location.lines.begin`). error→`major`, warning→`minor`, note→`info` |
+| `gitlab` | Code Quality JSON (`description, check_name, fingerprint, severity, location.path, location.lines.begin`). error→`major`, warning→`minor`, note→`info`. Notes below |
 
 **SARIF mapping:**
 
@@ -446,6 +446,18 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 - Commands: the runner reads stdout and stderr, takes `::name::` at the start of a line (after white space) and the old form `##[name]` anywhere in it. So stderr text escapes both, `--report human` is wrapped in `stop-commands` when `GITHUB_ACTIONS=true`, and JSON and SARIF write `##[` as `#\u0023[` (same value). The token comes from the operating system's random source, so this report is the one that is not byte-identical between runs.
 - Markdown: repository text stands only in code spans, where links, HTML, mentions and emoji do nothing. A backtick or `|` in it is shown as `\u{60}` or `\u{7c}`. Tests parse the summary of hostile names and contents; a sample was also rendered with GitHub's own Markdown API.
 - Control, invisible and text-direction characters are shown as `\u{…}` (T8). Only the `file` property keeps the exact name, percent-encoded.
+
+**GitLab notes (2026-12-23):**
+
+- Read in [GitLab's documentation](https://docs.gitlab.com/ci/testing/code_quality/): required are the six fields above; severities are `info`, `minor`, `major`, `critical`, `blocker`; the file is one array without a BOM; paths are relative and do not start with `./`. We write nothing else and never `critical` or `blocker`.
+- Tiers: merge request reports in all tiers, the pipeline tab from Premium, the Changes view only in Ultimate.
+- Size: no limit is documented for this report. `ci_max_artifact_size_codequality` is 0 by default, so the [general artifact limit](https://docs.gitlab.com/administration/cicd/limits/) applies (100 MB by default). At less than 1 KB for a usual finding nothing is dropped. A message is cut at 1,024 characters, and at most 3 related places are named.
+- The [parser](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/ci/parsers/codequality/code_climate.rb) stops without an error at the first object that does not fit its schema, and keeps one finding per fingerprint. A finding is *new* or *fixed* by its fingerprint alone.
+- Fingerprint: the finding's own when the repository root is scanned. For a subfolder it is hashed with the folder, because GitLab combines the reports of all jobs and equal files in two folders would become one. So a finding gets another fingerprint when the job scans another folder.
+- `description` holds the rule ID, because the merge request does not show `check_name`. One part of GitLab's interface shows it as plain text, another as sanitised Markdown. So repository text stands in code spans, as in the step summary, and `%{` is written `%\u{7b}`: the merge request widget replaces or removes `%{name}`.
+- `location.path` is the exact name. GitLab's [serializer](https://gitlab.com/gitlab-org/gitlab/-/blob/master/app/serializers/codequality_degradation_entity.rb) removes `^./` with a dot that is not escaped, so a top folder with a name of one character may be missing from the path it shows. We do not work around it.
+- Suppressed and baselined findings are left out: the format has no field for them.
+- Not done: an upload to a real GitLab project. The rendering is read from the source of GitLab.
 
 **Exit codes (`scan`):** 0 = nothing at or above `--fail-on` (default `error`); 1 = findings at or above the threshold (known ones in the baseline do not count), or an ignore that `--deny-blanket-ignores` rejects; 2 = usage, config or strict-mode I/O error; 3 = internal error.
 
@@ -553,7 +565,7 @@ sequenceDiagram
   - immutable releases; crates.io publish; `cargo binstall` metadata;
   - optional `ghcr.io/<owner>/git3-audit` (static musl, `FROM scratch`).
 - **pre-commit:** `.pre-commit-hooks.yaml` (`language: rust`, `entry: git3-audit scan`, `pass_filenames: false`; `git3-audit-system` for an installed binary). The first design passed the file names. A whole scan is fast, agrees with CI and sees files that a change breaks indirectly; file names on the command line can be read as options (a file called `--no-config`), and pre-commit splits long lists over several runs.
-- **GitLab:** documented `include:` template producing a `codequality` artifact.
+- **GitLab:** a job in the README that downloads a release and produces a `codequality` artifact, also when the scan fails. No `include:` template yet: it would need a versioned place to include it from.
 
 ---
 

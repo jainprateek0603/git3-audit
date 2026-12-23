@@ -186,6 +186,7 @@ fn write_sink(
             }
             report::text::json(&out.text)
         }
+        Format::Gitlab => report::text::json(&report::gitlab::render(report, &sarif.prefix)),
         Format::Github => return write_github(sink, report, &sarif.prefix),
     };
     write_text(sink, &text)

@@ -329,12 +329,13 @@ fn report_flag_errors() {
     git3_audit()
         .arg("scan")
         .arg(dir.path())
-        .args(["--report", "gitlab"])
+        .args(["--report", "xml"])
         .assert()
-        .code(2);
+        .code(2)
+        .stderr(predicate::str::contains("gitlab)"));
     // A report that cannot be written.
     std::fs::write(dir.path().join("a.sh"), "git init\n").unwrap();
-    for report in ["json", "human", "sarif", "github"] {
+    for report in ["json", "human", "sarif", "github", "gitlab"] {
         let to = dir.path().join("no such dir").join("r");
         git3_audit()
             .arg("scan")
@@ -461,6 +462,59 @@ fn sarif_paths_are_relative_to_the_repository() {
     assert_eq!(uri("ci/my jobs"), "ci/my%20jobs/a.sh");
 }
 
+/// Paths start at the repository root, ignored findings are left out, and the
+/// file is written although the scan fails.
+#[test]
+fn gitlab_report_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    for sub in ["a", "b"] {
+        std::fs::create_dir_all(dir.path().join(sub).join("my jobs")).unwrap();
+        std::fs::write(
+            dir.path().join(sub).join("my jobs/x.sh"),
+            "cat .git/HEAD\ncat .git/HEAD\ncat .git/HEAD # git3-audit: ignore[G3103] known\n",
+        )
+        .unwrap();
+    }
+    let out = tempfile::tempdir().unwrap();
+    let scan = |path: &str| -> Vec<(String, u64, String)> {
+        let file = out.path().join("gl.json");
+        git3_audit()
+            .arg("scan")
+            .arg(dir.path().join(path))
+            .arg(format!("--report=gitlab={}", file.display()))
+            .assert()
+            .code(1)
+            .stdout("");
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(bytes[0], b'[');
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["location"]["path"].as_str().unwrap().to_string(),
+                    i["location"]["lines"]["begin"].as_u64().unwrap(),
+                    i["fingerprint"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let places = |v: &[(String, u64, String)]| -> Vec<(String, u64)> {
+        v.iter().map(|i| (i.0.clone(), i.1)).collect()
+    };
+    let (a, b) = (scan("a"), scan("b"));
+    assert_eq!(
+        places(&a),
+        [("a/my jobs/x.sh".into(), 1), ("a/my jobs/x.sh".into(), 2)]
+    );
+    assert_eq!(places(&scan("")), [places(&a), places(&b)].concat());
+    // GitLab merges the reports of several jobs by fingerprint.
+    let prints: std::collections::HashSet<_> = a.iter().chain(&b).map(|i| &i.2).collect();
+    assert_eq!(prints.len(), 4);
+}
+
 /// Write, scan, add a finding, fix one, write again.
 #[test]
 fn baseline_round_trip_in_every_report() {
@@ -508,6 +562,7 @@ fn baseline_round_trip_in_every_report() {
     let v = json(scan("sarif", &[]).code(0));
     assert_eq!(v["runs"][0]["results"].as_array().unwrap().len(), 0);
     assert_eq!(v["runs"][0]["properties"]["suppressedBaseline"], 2);
+    assert_eq!(json(scan("gitlab", &[]).code(0)), serde_json::json!([]));
     let v = json(scan("sarif", &["--sarif-suppressed"]).code(0));
     let s = &v["runs"][0]["results"][1]["suppressions"][0];
     assert_eq!(s["kind"], "external");
@@ -534,6 +589,9 @@ fn baseline_round_trip_in_every_report() {
     let v = json(scan("sarif", &[]).code(1));
     assert_eq!(v["runs"][0]["results"][0]["ruleId"], "G3104");
     assert_eq!(v["runs"][0]["properties"]["baselineFixed"], 1);
+    let v = json(scan("gitlab", &[]).code(1));
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["check_name"], "G3104");
     write("wrote 2 findings to ");
     write("(0 added, 0 removed)");
     scan("human", &[]).code(0);

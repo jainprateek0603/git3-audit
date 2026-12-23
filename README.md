@@ -49,6 +49,7 @@ git3-audit scan --min-git 2.40 .   # oldest Git the suggested fixes must work on
 git3-audit scan --report json .    # JSON instead of text
 git3-audit scan --report human --report sarif=git3.sarif .   # text, plus SARIF 2.1.0 for GitHub code scanning
 git3-audit scan --report github .  # in GitHub Actions: annotations and a step summary
+git3-audit scan --report human --report gitlab=gl-code-quality.json .   # text, plus a GitLab Code Quality report
 git3-audit baseline                # accept the current findings, see below
 git3-audit rules                   # list all rules
 git3-audit explain G3701           # why it breaks, fixes, examples, how to ignore it
@@ -217,6 +218,50 @@ permissions:
 ```
 
 **Changes you do not trust.** A pull request can hide its own findings with an ignore comment, or by changing the config or the baseline. `config-from-base: true` with `inline-ignores: false` prevents both. A config or baseline that the base commit does not have is then not used at all. The workflow file itself still comes from the pull request.
+
+### GitLab CI
+
+> **Not released yet.** The job downloads a release, so it starts working with v0.1.0.
+
+```yaml
+git3-audit:
+  image: alpine:3
+  variables:
+    VERSION: v0.1.0
+    NAME: git3-audit-x86_64-unknown-linux-musl
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH   # to compare merge requests with
+  before_script:
+    - apk add --no-cache curl xz
+    - cd /tmp
+    - curl -fsSLO "https://github.com/jainprateek0603/git3-audit/releases/download/$VERSION/$NAME.tar.xz"
+    - curl -fsSLO "https://github.com/jainprateek0603/git3-audit/releases/download/$VERSION/$NAME.tar.xz.sha256"
+    - sha256sum -c "$NAME.tar.xz.sha256"
+    - tar -xJf "$NAME.tar.xz"
+    - cd "$CI_PROJECT_DIR"
+  script:
+    - /tmp/$NAME/git3-audit scan --report human --report gitlab=gl-code-quality.json .
+  artifacts:
+    when: always   # also when findings fail the job
+    paths: [gl-code-quality.json]
+    reports:
+      codequality: gl-code-quality.json
+```
+
+The job fails on errors, and the report is uploaded anyway. The checksum finds a damaged download; it does not prove who built the file. For that, run `gh attestation verify` as shown under [Install](#install).
+
+What GitLab shows depends on your tier ([GitLab's documentation](https://docs.gitlab.com/ci/testing/code_quality/), read on 2026-12-23):
+
+| Place | Free | Premium | Ultimate |
+|---|---|---|---|
+| Merge request reports | yes | yes | yes |
+| **Code Quality** tab of a pipeline | no | yes | yes |
+| Lines in the **Changes** view of a merge request | no | no | yes |
+
+A merge request lists the findings that its target branch does not have, and those it fixes. For that, the target branch needs a report too, so the first merge request that adds the job shows no comparison. On every tier the job log has the full text report, and the JSON file can be downloaded.
+
+Errors are `major`, warnings `minor` and notes `info`. Paths start at the repository root. Findings that are ignored or in the baseline are left out. Scans of different folders can run in separate jobs: GitLab combines their reports.
 
 ### pre-commit
 
