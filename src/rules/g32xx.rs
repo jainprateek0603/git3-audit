@@ -14,8 +14,8 @@
 use std::ops::Range;
 
 use super::{
-    ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Premise, PremiseStatus, Rule,
-    RuleMeta, Severity, Sink, UnitCtx, change,
+    ALL_GIT, At, Confidence, DefaultState, Example, FileCtx, FixTemplate, Hit, Premise,
+    PremiseStatus, Rule, RuleMeta, Severity, Sink, UnitCtx, change,
 };
 use crate::analyze::{CommandCall, Facts, analyze_region, code_literals, program, pwsh_text};
 use crate::classify::{CodeLang, FileKind};
@@ -350,7 +350,7 @@ fn outside(r: Range<usize>, holes: &[Range<usize>]) -> Vec<Range<usize>> {
 }
 
 /// Per line, the parts outside `comments` (in order).
-fn without(text: &str, comments: &[Range<usize>]) -> Vec<Range<usize>> {
+pub(super) fn without(text: &str, comments: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut add = |from: usize, to: usize| {
         let mut at = from;
@@ -371,7 +371,7 @@ fn without(text: &str, comments: &[Range<usize>]) -> Vec<Range<usize>> {
 /// Per line, the part before a `#` comment (`;` too in gitconfig). A `#`
 /// starts a comment at the start of a line or after whitespace, outside
 /// quotes: `$#`, `${#x}` and `a#b` do not. Quotes are tracked per line.
-fn uncommented(text: &str, semicolon: bool) -> Vec<Range<usize>> {
+pub(super) fn uncommented(text: &str, semicolon: bool) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
     for line in text.split_inclusive('\n') {
@@ -525,6 +525,7 @@ pub(super) static G3201: LiteralRule = LiteralRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Warning,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::SHA256,
         explain: "SHA-256 object IDs have 64 hex digits, so a pattern for exactly 40 rejects them. This matters where IDs from new repositories reach the pattern; a check of IDs from a SHA-1-only service is safe to ignore.\n\n\
                   In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns. In PowerShell, these are `-match`, `-replace`, `-split`, `switch -Regex`, `Select-String`, `[regex]` and `ValidatePattern`.",
@@ -632,6 +633,7 @@ pub(super) static G3202: LiteralRule = LiteralRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Warning,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::SHA256,
         explain: "SHA-256 object IDs have 64 hex digits, so a pattern for an abbreviated or full ID that stops at 40 rejects full IDs, or cuts them when it is not anchored.\n\n\
                   In shell, only the arguments of `grep`, `sed`, `awk` and `perl` and the right side of `[[ =~ ]]` are read as patterns. In PowerShell, these are `-match`, `-replace`, `-split`, `switch -Regex`, `Select-String`, `[regex]` and `ValidatePattern`.",
@@ -765,6 +767,7 @@ pub(super) static G3203: LiteralRule = LiteralRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::SHA256,
         explain: "The null object ID, the empty tree and the empty blob have other values in SHA-256 repositories, so comparisons with the SHA-1 values never match, and commands given them fail.\n\n\
                   The severity is `error` in hooks, CI files, Dockerfiles and shell, and `warning` elsewhere, also for shell text that is only printed or passed on (`echo`, here-documents). 40 zeros in a file that never mentions git lower the confidence, and so does a literal that also holds another SHA-1 ID: that is sample output.",

@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use super::{Category, Example, Premise, Rule, RuleMeta};
+use super::{Category, DefaultState, Example, Premise, Rule, RuleMeta, TREE};
 
 /// Folder of the generated pages, relative to the repository root.
 pub const DOCS_DIR: &str = "docs/rules";
@@ -13,13 +13,24 @@ const GENERATED: &str =
 
 /// `git3-audit rules`: one aligned line per rule.
 pub fn list(rules: &[&dyn Rule]) -> String {
-    let mut rows =
-        vec![["CODE", "NAME", "SEVERITY", "CONFIDENCE", "STATUS", "FINDS"].map(String::from)];
+    let mut rows = vec![
+        [
+            "CODE",
+            "NAME",
+            "DEFAULT",
+            "SEVERITY",
+            "CONFIDENCE",
+            "STATUS",
+            "FINDS",
+        ]
+        .map(String::from),
+    ];
     rows.extend(rules.iter().map(|r| {
         let m = r.meta();
         [
             m.code.to_string(),
             m.slug.to_string(),
+            m.default.to_string(),
             m.severity.to_string(),
             m.confidence.to_string(),
             m.status.to_string(),
@@ -27,26 +38,41 @@ pub fn list(rules: &[&dyn Rule]) -> String {
         ]
     }));
     let width = |c: usize| rows.iter().map(|r| r[c].len()).max().unwrap_or(0);
-    let widths: Vec<usize> = (0..5).map(width).collect();
+    let widths: Vec<usize> = (0..6).map(width).collect();
     let mut out = String::new();
     for row in &rows {
         for (cell, w) in row.iter().zip(&widths) {
             let _ = write!(out, "{cell:<w$}  ");
         }
-        let _ = writeln!(out, "{}", row[5]);
+        let _ = writeln!(out, "{}", row[6]);
     }
     let _ = writeln!(
         out,
-        "\n{} rules. Details: git3-audit explain <CODE or NAME>",
+        "\n{} rules. Details: git3-audit explain <CODE or NAME>\n\
+         DEFAULT: note = reports only notes, off = does not run, until the config turns the rule on:\n\
+         `<CODE> = \"on\"` under `[rules]` in `.git3-audit.toml`",
         rules.len()
     );
     out
+}
+
+fn default_text(m: &RuleMeta) -> String {
+    let turn_on = format!(
+        "`{} = \"on\"` under `[rules]` in `.git3-audit.toml` turns it on",
+        m.code
+    );
+    match m.default {
+        DefaultState::On => "on".into(),
+        DefaultState::Note => format!("reports only notes; {turn_on}"),
+        DefaultState::Off => format!("off; {turn_on}"),
+    }
 }
 
 /// `git3-audit explain`: everything known about one rule, as Markdown.
 pub fn page(m: &RuleMeta) -> String {
     let mut out = format!("# {} `{}`\n\n", m.code, m.slug);
     let _ = writeln!(out, "Finds: {}.\n", m.title);
+    let _ = writeln!(out, "- Default: {}", default_text(m));
     let _ = writeln!(out, "- Severity: {}", m.severity);
     let _ = writeln!(out, "- Confidence: {}", m.confidence);
     let _ = writeln!(out, "- Status: {}", m.status);
@@ -64,12 +90,24 @@ pub fn page(m: &RuleMeta) -> String {
     examples(&mut out, m, true);
     out.push_str("\nNot reported:\n");
     examples(&mut out, m, false);
+    out.push_str("\n## Ignoring it\n\n");
+    let _ = if m.reads_tree() {
+        writeln!(
+            out,
+            "- One folder: an `[[ignore]]` entry with `rules = [\"{}\"]` and its `paths` in `.git3-audit.toml`.",
+            m.code
+        )
+    } else {
+        writeln!(
+            out,
+            "- One line: end it with the comment `git3-audit: ignore[{}] <reason>`, or put the comment alone on the line above.",
+            m.code
+        )
+    };
     let _ = writeln!(
         out,
-        "\n## Ignoring it\n\n\
-         - One line: end it with the comment `git3-audit: ignore[{}] <reason>`, or put the comment alone on the line above.\n\
-         - The whole repository: set `{} = \"off\"` under `[rules]` in `.git3-audit.toml`.",
-        m.code, m.code
+        "- The whole repository: set `{} = \"off\"` under `[rules]` in `.git3-audit.toml`.",
+        m.code
     );
     out.push_str("\n## Evidence\n\n");
     let _ = match m.premise {
@@ -111,6 +149,8 @@ fn language(e: &Example) -> &'static str {
         Some("go") => "go",
         Some("rb") => "ruby",
         Some("gitconfig") => "ini",
+        Some("sql") => "sql",
+        _ if name == TREE => "text",
         _ if name == "Dockerfile" => "dockerfile",
         // scripts and hooks
         _ => "sh",
@@ -141,7 +181,8 @@ pub fn pages(rules: &[&dyn Rule]) -> Vec<(String, String)> {
 
 fn index(rules: &[&dyn Rule]) -> String {
     let mut out = format!(
-        "# Rules\n\n{} rules. The same texts are printed by `git3-audit rules` and `git3-audit explain <code or name>`.\n",
+        "# Rules\n\n{} rules. The same texts are printed by `git3-audit rules` and `git3-audit explain <code or name>`.\n\n\
+         Default: `note` rules report only notes and `off` rules do not run, until the config turns them on: `<code> = \"on\"` under `[rules]` in `.git3-audit.toml`.\n",
         rules.len()
     );
     let mut last: Option<Category> = None;
@@ -151,15 +192,15 @@ fn index(rules: &[&dyn Rule]) -> String {
         if last != Some(category) {
             let _ = write!(
                 out,
-                "\n## {}\n\n| Code | Name | Severity | Confidence | Status | Finds |\n|---|---|---|---|---|---|\n",
+                "\n## {}\n\n| Code | Name | Default | Severity | Confidence | Status | Finds |\n|---|---|---|---|---|---|---|\n",
                 category.title()
             );
             last = Some(category);
         }
         let _ = writeln!(
             out,
-            "| [{0}]({0}.md) | {1} | {2} | {3} | {4} | {5} |",
-            m.code, m.slug, m.severity, m.confidence, m.status, m.title
+            "| [{0}]({0}.md) | {1} | {2} | {3} | {4} | {5} | {6} |",
+            m.code, m.slug, m.default, m.severity, m.confidence, m.status, m.title
         );
     }
     out

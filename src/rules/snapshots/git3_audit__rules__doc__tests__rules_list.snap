@@ -2,26 +2,34 @@
 source: src/rules/doc.rs
 expression: list(RULES)
 ---
-CODE   NAME                           SEVERITY  CONFIDENCE  STATUS             FINDS
-G3101  refs-file-read                 error     high        enforced           reads refs or reflogs as files
-G3102  refs-file-write                error     high        enforced           writes refs or reflogs as files
-G3103  head-file-read                 error     high        enforced           reads HEAD as a file
-G3104  head-file-write                error     high        enforced           writes HEAD as a file
-G3105  pseudoref-file-access          error     high        enforced           uses a pseudoref as a file
-G3201  oid-regex-sha1-only            warning   high        enforced           object ID pattern matches only SHA-1
-G3202  oid-regex-max-40               warning   high        enforced           object ID pattern stops at 40 digits
-G3203  sha1-well-known-oid            error     high        enforced           hard-coded SHA-1 object ID
-G3301  master-after-unpinned-init     error     high        enforced           `master` after `git init` without a pinned branch
-G3401  removed-whatchanged            error     high        broken since 2.51  removed command
-G3402  removed-pack-redundant         error     high        broken since 2.41  removed command
-G3403  removed-name-rev-stdin         error     high        enforced           removed option
-G3404  removed-grafts                 warning   high        announced          uses the grafts file
-G3405  removed-legacy-remote-dirs     error     high        enforced           uses a legacy remote directory
-G3406  removed-comment-char-auto      error     high        enforced           removed setting
-G3407  removed-prefer-symlink-refs    warning   high        enforced           removed setting
-G3501  git-source-build-needs-rust    error     medium      broken since 2.55  Git built from source without a Rust toolchain
-G3601  bare-repo-implicit-discovery   error     high        enforced           git command inside a bare repository without naming it
-G3701  init-then-fetch-hash-mismatch  error     high        enforced           fetch into a fresh `git init` without a pinned object format
-G3702  init-then-push-hash-mismatch   error     high        enforced           push from a fresh `git init` without a pinned object format
+CODE   NAME                           DEFAULT  SEVERITY  CONFIDENCE  STATUS             FINDS
+G3101  refs-file-read                 on       error     high        enforced           reads refs or reflogs as files
+G3102  refs-file-write                on       error     high        enforced           writes refs or reflogs as files
+G3103  head-file-read                 on       error     high        enforced           reads HEAD as a file
+G3104  head-file-write                on       error     high        enforced           writes HEAD as a file
+G3105  pseudoref-file-access          on       error     high        enforced           uses a pseudoref as a file
+G3201  oid-regex-sha1-only            on       warning   high        enforced           object ID pattern matches only SHA-1
+G3202  oid-regex-max-40               on       warning   high        enforced           object ID pattern stops at 40 digits
+G3203  sha1-well-known-oid            on       error     high        enforced           hard-coded SHA-1 object ID
+G3204  oid-length-literal-check       off      warning   medium      enforced           object ID length compared with 40
+G3205  oid-fixed-width-storage        off      warning   medium      enforced           field too small for a SHA-256 object ID
+G3206  oid-fixed-width-slice          off      warning   medium      enforced           object ID cut to 40 digits
+G3207  sha1-object-hashing            off      warning   medium      enforced           object ID computed with SHA-1
+G3301  master-after-unpinned-init     on       error     high        enforced           `master` after `git init` without a pinned branch
+G3401  removed-whatchanged            on       error     high        broken since 2.51  removed command
+G3402  removed-pack-redundant         on       error     high        broken since 2.41  removed command
+G3403  removed-name-rev-stdin         on       error     high        enforced           removed option
+G3404  removed-grafts                 on       warning   high        announced          uses the grafts file
+G3405  removed-legacy-remote-dirs     on       error     high        enforced           uses a legacy remote directory
+G3406  removed-comment-char-auto      on       error     high        enforced           removed setting
+G3407  removed-prefer-symlink-refs    on       warning   high        enforced           removed setting
+G3501  git-source-build-needs-rust    on       error     medium      broken since 2.55  Git built from source without a Rust toolchain
+G3601  bare-repo-implicit-discovery   on       error     high        enforced           git command inside a bare repository without naming it
+G3602  embedded-bare-repo             note     warning   high        enforced           bare repository inside the tree
+G3701  init-then-fetch-hash-mismatch  on       error     high        enforced           fetch into a fresh `git init` without a pinned object format
+G3702  init-then-push-hash-mismatch   on       error     high        enforced           push from a fresh `git init` without a pinned object format
+G3801  actions-checkout-default-hash  off      note      medium      enforced           `actions/checkout` depends on the default object format
 
-20 rules. Details: git3-audit explain <CODE or NAME>
+26 rules. Details: git3-audit explain <CODE or NAME>
+DEFAULT: note = reports only notes, off = does not run, until the config turns the rule on:
+`<CODE> = "on"` under `[rules]` in `.git3-audit.toml`

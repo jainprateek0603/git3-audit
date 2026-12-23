@@ -119,3 +119,36 @@ The same 20 repositories, plus 12 with many `.ps1` files or Makefiles: PowerShel
 - Of about 9,750 recipe lines, 84 are not fully parsed (mostly calls to `make` functions that span lines). They are searched as plain text.
 
 Speed, best of 6 runs on files read before, with other programs running (so slower than the table above): PowerShell 0.32 s before and 0.34 s after, azure-sdk-tools 0.62 s and 0.71 s, moby 2.17 s and 2.21 s, kubernetes 4.81 s and 4.92 s, git 0.81 s and 0.78 s. openwrt went from 0.54 s to 0.76 s, because its 985 Makefiles are now read.
+
+## Rules that are off or notes by default (2026-12-23)
+
+G3204 to G3207, G3602 and G3801 turned on in a config file, on the same 32 clones (the 20 above and the 12 of the PowerShell run). "Shown" is the default confidence (medium); "low" needs `--min-confidence low`. All findings of G3204 to G3207 were read in their source. For G3602 and G3801, samples were read.
+
+| Rule | Shown | Right | Low | Where | Recommended default |
+|---|---|---|---|---|---|
+| G3204 | 9 | 9 | 0 | GitPython | off; warning if the M5 corpus confirms it |
+| G3205 | 0 | – | 12, all wrong | kubernetes 4, redis 5, libgit2, moby, openwrt | off |
+| G3206 | 3 | 3 | 0 | go-git | off: too few to judge |
+| G3207 | 1 | 1 | 0 | GitVersion | off: too few to judge |
+| G3602 | 35 | all in the sample | 143 | libgit2 34, git-lfs 1 | note |
+| G3801 | 183 | all in the sample | 0 | 29 of 32 repositories | off |
+
+- **These numbers are small and partly tuned.** The rules were changed after a first run on the same clones, so the result is better than on unseen code. No default was changed.
+- **G3204.** `gitdb/util.py:221` treats every ID that is not 40 digits as binary, a real bug with SHA-256. The other 8 are test assertions, which fail once the test repository uses SHA-256.
+- **G3205.** No column or buffer for an object ID was found, so nothing is known about real hits. The 12 low ones are other digests of 20 bytes (`unsigned char hash[20]`).
+- **G3206.** Three tests build a loose object path with `incomingHash[2:40]`. They use a fixed SHA-1 ID, so they keep working until somebody changes it.
+- **G3207.** `GitStatusCalculator.cs:352` hashes a blob with `SHA1.HashData` to compare it with the index. In a SHA-256 repository every file looks changed.
+- **G3602.** All are test fixtures stored as bare repositories. The 143 low ones are renamed `.git` folders (`.gitted`) or say `bare = false`.
+- **G3801.** Every workflow that uses `actions/checkout` gets one note, and the step can only be fixed by a new release of the action or an environment variable. That is too much text for a default scan.
+
+First run and what changed because of it:
+
+| Rule | Wrong in the first run | Change |
+|---|---|---|
+| G3205 | `new string('0', 40)` next to `commitId:`; parameters of SHA-1 code (`SHA1_CTX *ctx`); certificate and script digests | The string argument must name an ID; in C only the array's own name counts; 20 bytes under `hash` or `sha1` have low confidence |
+| G3207 | 11 test inputs in go-git such as `"blob 5\x00hello"` next to `format.SHA1` | A SHA-1 computation is needed, not only the name |
+| G3204 | 7 misses: `hexsha`, `assertEqual(len(x), 40)` | Both are known now |
+
+A text search for `40`, `[20]` and object headers in the first 20 repositories found one more miss: go-git keeps the 40 in a constant (`const hashLen = 40`).
+
+A default scan of the first 20 repositories, compared with the build before: 35 new notes (G3602), no new error or warning, nothing lost, no fingerprint changed.

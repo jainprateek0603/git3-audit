@@ -83,6 +83,25 @@ impl Extracted {
     }
 }
 
+/// A value in a YAML file, for rules about keys.
+pub(crate) struct YamlValue {
+    /// `["jobs", "build", "steps", "[1]", "uses"]`
+    pub path: Vec<String>,
+    pub value: String,
+    pub span: Range<usize>,
+}
+
+/// Every value of a YAML file; none if it cannot be parsed.
+pub(crate) fn yaml_values(src: &str) -> Vec<YamlValue> {
+    let scalars = yaml::scalars(src).unwrap_or_default();
+    let value = |s: yaml::Scalar| YamlValue {
+        path: s.path,
+        value: s.value,
+        span: s.span,
+    };
+    scalars.into_iter().map(value).collect()
+}
+
 /// Split a classified file into units and regions.
 pub fn extract(kind: FileKind, src: &Source) -> Extracted {
     let whole = |lang, degraded| Extracted {

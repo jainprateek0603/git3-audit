@@ -2,8 +2,8 @@
 
 use super::settings::{alias_command, is_true, settings};
 use super::{
-    ALL_GIT, Confidence, Example, FactRule, FixTemplate, Out, Premise, PremiseStatus, RuleMeta,
-    Severity, UnitCtx, change,
+    ALL_GIT, Confidence, DefaultState, Example, FactRule, FixTemplate, Out, Premise, PremiseStatus,
+    RuleMeta, Severity, UnitCtx, change,
 };
 use crate::analyze::{AccessMode, GitCall};
 use crate::version::GitVersion;
@@ -65,6 +65,7 @@ pub(super) static G3401: FactRule = FactRule {
         status: PremiseStatus::AlreadyBroken { since: "2.51" },
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::WHATCHANGED,
         explain: "`git whatchanged` already stops with an error unless `--i-still-use-this` is given. Git 3.0 removes the command, so calls with that flag, and aliases for the command, are reported too.",
         fixes: &[fix("log", "`git log --raw --no-merges <options>`")],
@@ -119,6 +120,7 @@ pub(super) static G3402: FactRule = FactRule {
         status: PremiseStatus::AlreadyBroken { since: "2.41" },
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::PACK_REDUNDANT,
         explain: "`git pack-redundant` already stops with an error unless `--i-still-use-this` is given. Git 3.0 removes the command.",
         fixes: &[fix(
@@ -161,6 +163,7 @@ pub(super) static G3403: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::NAME_REV_STDIN,
         explain: "Git 3.0 removes `git name-rev --stdin`. Its replacement, `--annotate-stdin`, exists since Git 2.36, so no single spelling works on every version.",
         fixes: &[
@@ -209,6 +212,7 @@ pub(super) static G3404: FactRule = FactRule {
         status: PremiseStatus::Announced,
         severity: Severity::Warning,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::GRAFTS,
         explain: "Git 3.0 is announced to drop grafts (`.git/info/grafts` and `GIT_GRAFT_FILE`), and history would then show the original parents again. The removal is not in Git's code yet, so the severity is `warning`.",
         fixes: &[
@@ -268,6 +272,7 @@ pub(super) static G3405: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::REMOTE_DIRS,
         explain: "Git 3.0 no longer reads remotes from files in `.git/remotes/` and `.git/branches/`. Only remotes in the config count.\n\n\
                   Deleting these directories is harmless and is not reported. Only reading or testing them is a warning.",
@@ -318,6 +323,7 @@ pub(super) static G3406: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::COMMENT_CHAR,
         explain: "Git 3.0 no longer accepts `auto` for `core.commentChar` and `core.commentString`. The setting is found in gitconfig files, `git config` calls, `-c` options and `GIT_CONFIG_KEY_n` variables.",
         fixes: &[fix(
@@ -361,6 +367,7 @@ pub(super) static G3407: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Warning,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::SYMLINK_REFS,
         explain: "Git 3.0 no longer writes symbolic refs as symlinks, so `core.preferSymlinkRefs=true` has no effect. Existing symlinks can still be read, but tools that expect new ones do not find them.",
         fixes: &[fix(

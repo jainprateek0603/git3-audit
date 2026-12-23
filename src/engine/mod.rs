@@ -13,7 +13,7 @@ use crate::classify::{self, FileKind};
 use crate::config::{IgnoreUse, Policy};
 use crate::discover::{self, DiscoverOptions, TreeFact};
 use crate::extract::{self, Extracted};
-use crate::rules::{self, FileCtx, Finding, Rule, Severity, Sink, UnitCtx};
+use crate::rules::{self, DefaultState, FileCtx, Finding, Rule, RuleMeta, Severity, Sink, UnitCtx};
 use crate::source::Source;
 use crate::suppress::baseline;
 use crate::{Error, source};
@@ -134,7 +134,13 @@ pub struct ScanReport {
     pub below_confidence: usize,
     /// Rules that ran (enabled by policy), and rules the config turned off.
     pub rules_run: usize,
+    /// (including the next).
     pub rules_off: usize,
+    /// Codes of rules that are off unless the config turns them on.
+    pub off_by_default: Vec<String>,
+    /// Codes of rules that ran and report only notes unless the config turns
+    /// them on.
+    pub note_by_default: Vec<String>,
     /// Scanned files the parser could not read completely (YAML fallback or
     /// limits; each has a diagnostic).
     pub partly_parsed: usize,
@@ -181,7 +187,7 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
     let rules: Vec<&dyn Rule> = all_rules
         .iter()
         .copied()
-        .filter(|r| !options.policy.is_off(r.meta().code))
+        .filter(|r| !options.policy.is_off(r.meta()))
         .collect();
     let policy = &options.policy;
     let found = discover::walk(&options.root, &options.discover)?;
@@ -189,6 +195,11 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
         tree_facts: found.tree_facts,
         rules_run: rules.len(),
         rules_off: all_rules.len() - rules.len(),
+        off_by_default: codes(all_rules, |m| options.policy.is_off_by_default(m)),
+        note_by_default: codes(&rules, |m| {
+            m.default == DefaultState::Note
+                && options.policy.severity(m, Some(Severity::Error)) == Severity::Note
+        }),
         ..ScanReport::default()
     };
     for (skip, n) in &found.skipped {
@@ -200,7 +211,7 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
     let mut baseline_seen = BTreeSet::new();
     let mut ignores_used = IgnoreUse::new();
     let mut scanned = BTreeSet::new();
-    let pre = Prefilter::default();
+    let pre = Prefilter::for_rules(&rules);
     let max = options.discover.max_file_bytes;
     let outcomes: Vec<Outcome> = found
         .files
@@ -258,13 +269,33 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
             }
         }
     }
+    for done in tree_findings(options, &rules, &report.tree_facts) {
+        report.suppressed.config += done.removed.config;
+        report.suppressed.inline += done.removed.inline;
+        report.suppressed.baseline += done.removed.baseline;
+        report.below_confidence += done.removed.below_confidence;
+        baseline_seen.extend(done.baseline_seen);
+        ignores_used.extend(done.ignores_used);
+        report.findings.extend(done.findings);
+        report.suppressed_findings.extend(done.suppressed);
+        report
+            .findings
+            .sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        report
+            .suppressed_findings
+            .sort_by(|a, b| a.finding.sort_key().cmp(&b.finding.sort_key()));
+    }
     if let Some(known) = &policy.baseline {
         let list = options.discover.only.as_ref();
         let fixed = known.entries().iter().enumerate().filter(|(i, e)| {
             !baseline_seen.contains(i)
-                && rules.iter().any(|r| r.meta().code == e.code)
                 && list.is_none_or(|l| l.contains(&e.path))
-                && (scanned.contains(e.path.as_str()) || baseline::is_gone(&options.root, &e.path))
+                && rules.iter().any(|r| {
+                    r.meta().code == e.code
+                        && (r.meta().reads_tree()
+                            || scanned.contains(e.path.as_str())
+                            || baseline::is_gone(&options.root, &e.path))
+                })
         });
         report.baseline = Some(BaselineUse {
             entries: known.entries().len(),
@@ -272,14 +303,14 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
         });
     }
     if policy.report_unused_ignores {
-        let diags = unused_config_ignores(options, &ignores_used, &report.diagnostics);
+        let diags = unused_config_ignores(options, &rules, &ignores_used, &report.diagnostics);
         report.diagnostics.extend(diags);
     }
     let count = |code| report.diagnostics.iter().filter(|d| d.code == code).count();
     report.denied_ignores = count(DENIED_IGNORE);
     report.unused_ignores = policy.report_unused_ignores.then(|| count(UNUSED_IGNORE));
-    // Candidates are path-sorted and each file's findings are sorted: the
-    // concatenation is already in report order.
+    // Candidates are path-sorted and each file's findings are sorted, so
+    // only tree findings needed a sort.
     debug_assert!(
         report
             .findings
@@ -287,6 +318,53 @@ pub fn scan_with(options: &ScanOptions, all_rules: &[&dyn Rule]) -> Result<ScanR
             .all(|w| w[0].sort_key() <= w[1].sort_key())
     );
     Ok(report)
+}
+
+fn codes(rules: &[&dyn Rule], want: impl Fn(&RuleMeta) -> bool) -> Vec<String> {
+    let metas = rules.iter().map(|r| r.meta());
+    metas
+        .filter(|m| want(m))
+        .map(|m| m.code.to_string())
+        .collect()
+}
+
+/// Findings of the tree rules. Each is placed in one file of the tree; with
+/// `--files-from`, only listed files count.
+fn tree_findings(
+    options: &ScanOptions,
+    rules: &[&dyn Rule],
+    facts: &[TreeFact],
+) -> Vec<findings::FileFindings> {
+    let mut out = Vec::new();
+    for rule in rules.iter().filter(|r| r.meta().reads_tree()) {
+        for fact in facts {
+            let Some(t) = rule.check_tree(&options.root, fact) else {
+                continue;
+            };
+            let list = options.discover.only.as_ref();
+            if list.is_some_and(|l| !l.contains(&t.rel)) {
+                continue;
+            }
+            let max = options.discover.max_file_bytes;
+            let Ok(src) = Source::load(&options.root.join(&t.rel), max)
+                .or_else(|_| Source::from_bytes(Vec::new()))
+            else {
+                continue;
+            };
+            let hits = vec![(None, t.hit)];
+            let kind = FileKind::Docs;
+            out.push(findings::finish(
+                &t.rel,
+                kind,
+                &src,
+                &[],
+                hits,
+                rules,
+                &options.policy,
+            ));
+        }
+    }
+    out
 }
 
 fn outside_root(paths: &[String]) -> Vec<FileDiag> {
@@ -311,6 +389,7 @@ fn outside_root(paths: &[String]) -> Vec<FileDiag> {
 
 fn unused_config_ignores(
     options: &ScanOptions,
+    rules: &[&dyn Rule],
     used: &IgnoreUse,
     diagnostics: &[FileDiag],
 ) -> Vec<FileDiag> {
@@ -344,7 +423,7 @@ fn unused_config_ignores(
         .map(|d| d.path.as_str())
         .collect();
     policy
-        .unused_ignores(used, &crashed)
+        .unused_ignores(used, &crashed, |c| rules.iter().any(|r| r.meta().code == c))
         .into_iter()
         .map(|message| diag(UNUSED_IGNORE, message))
         .collect()
@@ -394,9 +473,34 @@ fn process(
     }
 }
 
-/// Findings of every rule in one in-memory file, default policy.
+/// Findings of the rules in one in-memory file, default policy.
 #[cfg(test)]
 pub(crate) fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
+    scan_text_with(rel, text, &Policy::default())
+}
+
+/// Findings in one rule example, with every rule turned on.
+#[cfg(test)]
+pub(crate) fn scan_example(e: &rules::Example) -> Vec<Finding> {
+    let policy = Policy::all_on();
+    if e.path != rules::TREE {
+        return scan_text_with(e.path, e.text, &policy);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for line in e.text.lines() {
+        // `path` or `path: content`
+        let (path, body) = line.split_once(": ").unwrap_or((line, ""));
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let mut options = ScanOptions::new(dir.path());
+    options.policy = policy;
+    scan(&options).unwrap().findings
+}
+
+#[cfg(test)]
+pub(crate) fn scan_text_with(rel: &str, text: &str, policy: &Policy) -> Vec<Finding> {
     let source = Source::from_bytes(text.as_bytes().to_vec()).unwrap();
     let f = LoadedFile {
         rel: rel.into(),
@@ -404,13 +508,13 @@ pub(crate) fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
         source,
     };
     let sourced = Sourced::new(None, &f.rel, f.kind, &f.source.text, 0);
-    let done = check(
-        &f,
-        &sourced,
-        &Prefilter::default(),
-        rules::RULES,
-        &Policy::default(),
-    );
+    let rules: Vec<&dyn Rule> = rules::RULES
+        .iter()
+        .copied()
+        .filter(|r| !policy.is_off(r.meta()))
+        .collect();
+    let pre = Prefilter::for_rules(&rules);
+    let done = check(&f, &sourced, &pre, &rules, policy);
     done.extracted
         .map(|(_, stats)| stats.findings)
         .unwrap_or_default()
@@ -613,7 +717,7 @@ mod policy_tests {
     use super::*;
     use crate::config::{Config, FailOn};
     use crate::rules::{
-        At, Confidence, FixTemplate, Hit, Premise, PremiseStatus, RuleMeta, Severity,
+        At, Confidence, DefaultState, FixTemplate, Hit, Premise, PremiseStatus, RuleMeta, Severity,
     };
     use crate::version::GitVersion;
 
@@ -626,6 +730,7 @@ mod policy_tests {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: crate::rules::change::SHA256,
         explain: "test",
         fixes: &[

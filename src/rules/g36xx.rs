@@ -6,11 +6,15 @@
 //! (cwd plus `-C`) is compared with the bare repositories the unit creates,
 //! and with directory names ending in `.git`.
 
+use std::path::Path;
+
 use super::{
-    ALL_GIT, At, Confidence, Example, FileCtx, FixTemplate, Hit, Out, Premise, PremiseStatus, Rule,
-    RuleMeta, Severity, Sink, UnitCtx, change,
+    ALL_GIT, At, Confidence, DefaultState, Example, FileCtx, FixTemplate, Hit, Out, Premise,
+    PremiseStatus, Rule, RuleMeta, Severity, Sink, TREE, TreeHit, UnitCtx, change,
 };
 use crate::analyze::{ConfigScope, Cwd, Event, GitCall};
+use crate::discover::TreeFact;
+use crate::source::Source;
 
 /// A unit rule that also needs the file (hooks are exempt).
 pub(super) struct BareRule {
@@ -222,6 +226,7 @@ pub(super) static G3601: BareRule = BareRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::BARE,
         explain: "`safe.bareRepository` changes its default from `all` to `explicit`: Git refuses to use a bare repository that it only found through the current directory or `-C`, with `fatal: cannot use bare repository`.\n\n\
                   The confidence is high for bare repositories created in the same script or job, and medium when only a name ending in `.git` suggests one. Hooks are not reported, because Git sets `GIT_DIR` for them.",
@@ -277,6 +282,107 @@ pub(super) static G3601: BareRule = BareRule {
             Example::silent(
                 "a.ps1",
                 "git init --bare srv.git\ngit --git-dir srv.git log\n",
+            ),
+        ],
+    },
+};
+
+/// A bare repository that is part of the scanned tree.
+pub(super) struct EmbeddedRule {
+    meta: RuleMeta,
+}
+
+/// Longest `config` or `HEAD` that is read.
+const REPO_FILE_MAX: u64 = 64 << 10;
+
+impl Rule for EmbeddedRule {
+    fn meta(&self) -> &RuleMeta {
+        &self.meta
+    }
+
+    fn check_tree(&self, root: &Path, fact: &TreeFact) -> Option<TreeHit> {
+        let TreeFact::BareRepo { rel } = fact;
+        let read = |name: &str| {
+            let file = Source::load(&root.join(rel).join(name), REPO_FILE_MAX);
+            file.map(|s| s.text).unwrap_or_default()
+        };
+        // Otherwise Git does not take the folder for a repository.
+        let head = read("HEAD");
+        let id = head.trim();
+        let detached = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+        if !head.starts_with("ref:") && !detached {
+            return None;
+        }
+        // The Git directory of a repository with files, under another name:
+        // tests rename it to `.git` before they use it.
+        let renamed = read("config").lines().any(|l| {
+            let l: String = l.split_whitespace().collect();
+            l.eq_ignore_ascii_case("bare=false")
+        });
+        Some(TreeHit {
+            rel: format!("{rel}/HEAD"),
+            hit: Hit {
+                code: self.meta.code,
+                at: At::File(0..head.trim_end().len()),
+                message: format!(
+                    "`{rel}` is a bare repository; Git 3.0 does not use it for commands that only run inside it"
+                ),
+                minus: if renamed { 2 } else { 0 },
+                fix: None,
+                related: Vec::new(),
+                severity: None,
+            },
+        })
+    }
+}
+
+pub(super) static G3602: EmbeddedRule = EmbeddedRule {
+    meta: RuleMeta {
+        code: "G3602",
+        slug: "embedded-bare-repo",
+        title: "bare repository inside the tree",
+        status: PremiseStatus::Enforced,
+        severity: Severity::Warning,
+        confidence: Confidence::High,
+        default: DefaultState::Note,
+        change: change::BARE,
+        explain: "With `safe.bareRepository=explicit`, Git refuses a bare repository that it finds only because a command runs inside it (`cd fixtures/x.git && git log`, `git -C fixtures/x.git log`). Naming it still works, and so do `git clone` and `git fetch` from its path. The rule sees the repository, not how it is used, so check the scripts and tests that use it.\n\n\
+                  A folder counts when it has a valid `HEAD`, `objects/` and `refs/` and is not called `.git`. When its `config` says `bare = false`, it is the Git directory of a normal repository under another name, which tests usually rename before use; the confidence is then low.",
+        fixes: &[
+            fix(
+                "git-dir",
+                "name the repository in each command: `git --git-dir=<dir> …`, or `GIT_DIR=<dir>` in the environment",
+            ),
+            fix(
+                "create-in-test",
+                "create it when the tests run instead of committing it: `git init --bare \"$tmp/x.git\"`, and still use `--git-dir`",
+            ),
+        ],
+        premise: Premise::Script,
+        examples: &[
+            Example::fires(
+                TREE,
+                "tests/data/x.git/HEAD: ref: refs/heads/main\ntests/data/x.git/config\ntests/data/x.git/objects/info/packs\ntests/data/x.git/refs/heads/.gitkeep\n",
+            ),
+            Example::fires(
+                TREE,
+                "fixtures/remote/HEAD: ref: refs/heads/main\nfixtures/remote/objects/.gitkeep\nfixtures/remote/refs/.gitkeep\n",
+            ),
+            Example::fires(
+                TREE,
+                "detached.git/HEAD: 83baae61804e65cc73a7201a7252750c76066a30\ndetached.git/config: bare = true\ndetached.git/objects/.gitkeep\ndetached.git/refs/.gitkeep\n",
+            ),
+            Example::silent(
+                TREE,
+                "tests/data/gitted/HEAD: ref: refs/heads/main\ntests/data/gitted/config: bare = false\ntests/data/gitted/objects/.gitkeep\ntests/data/gitted/refs/.gitkeep\n",
+            ),
+            Example::silent(
+                TREE,
+                "docs/HEAD: Page header\ndocs/objects/a.txt\ndocs/refs/b.txt\n",
+            ),
+            Example::silent(
+                TREE,
+                "x.git/HEAD: ref: refs/heads/main\nx.git/refs/.gitkeep\n",
             ),
         ],
     },

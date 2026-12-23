@@ -330,7 +330,8 @@ pub struct RuleMeta {
   - ≥ 3 positive and ≥ 3 negative examples;
   - a premise present or justified;
   - every fix carries `min_git`.
-- **As built (2026-12-22):** `category` follows from the code; `explain_md` is `explain`; `kinds`, `anchors`, `targets` and `default_enabled` wait for a rule that needs them. `rules`, `explain` and `docs/rules/` (`cargo xtask docs-gen`) are rendered from the metadata by `rules/doc.rs`.
+- **As built (2026-12-22):** `category` follows from the code; `explain_md` is `explain`; `kinds` and `targets` wait for a rule that needs them. `rules`, `explain` and `docs/rules/` (`cargo xtask docs-gen`) are rendered from the metadata by `rules/doc.rs`.
+- **As built (2026-12-23):** `default_enabled` is `default: DefaultState` (`On`, `Note`, `Off`). `Policy` resolves it with the config, so reports, baselines and ignore checks see one answer: a rule that is off did not run, and one in the state `Note` reports notes. `Rule::anchors` adds prefilter texts only while the rule runs. Tree rules implement `check_tree` and place their finding in a file of the folder; their examples list files.
 - **Confidence adjustments are mechanical.** Base comes from metadata. Subtract one step each for `Degraded` facts, `lossy` or `approx` spans, dynamic words in decisive positions, and "maybe-same-dir" sequence matches. Then filter by `--min-confidence` (default `medium`).
 
 ### 6.5 Fix model: version-aware (V16, ADR-11)

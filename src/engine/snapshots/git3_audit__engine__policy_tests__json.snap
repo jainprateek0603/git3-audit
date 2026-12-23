@@ -30,6 +30,8 @@ expression: json
     "below_confidence": 0,
     "rules_run": 1,
     "rules_off": 0,
+    "rules_off_by_default": [],
+    "rules_note_by_default": [],
     "files_scanned": 3,
     "partly_parsed": 0,
     "by_kind": {

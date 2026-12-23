@@ -8,11 +8,13 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::analyze::UnitFacts;
 use crate::classify::FileKind;
+use crate::discover::TreeFact;
 use crate::engine::Sourced;
 use crate::extract::Unit;
 use crate::source::{Pos, Source};
@@ -26,8 +28,10 @@ mod g34xx;
 mod g35xx;
 mod g36xx;
 mod g37xx;
+mod g38xx;
 mod seq;
 mod settings;
+mod width;
 
 /// Impact if the finding is true. Ordered: `Note < Warning < Error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -120,6 +124,33 @@ impl fmt::Display for PremiseStatus {
             PremiseStatus::AlreadyBroken { since } => write!(f, "broken since {since}"),
             s => f.write_str(s.as_str()),
         }
+    }
+}
+
+/// What a rule does when the config says nothing about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultState {
+    /// Runs and reports with its own severity.
+    On,
+    /// Runs, but reports only notes.
+    Note,
+    /// Does not run.
+    Off,
+}
+
+impl DefaultState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DefaultState::On => "on",
+            DefaultState::Note => "note",
+            DefaultState::Off => "off",
+        }
+    }
+}
+
+impl fmt::Display for DefaultState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.as_str())
     }
 }
 
@@ -241,6 +272,9 @@ pub struct Example {
     pub fires: bool,
 }
 
+/// `Example::path` of a rule about the directory tree: `text` lists files.
+pub const TREE: &str = "(files in the tree)";
+
 impl Example {
     pub const fn fires(path: &'static str, text: &'static str) -> Example {
         Example {
@@ -268,6 +302,8 @@ pub struct RuleMeta {
     pub status: PremiseStatus,
     pub severity: Severity,
     pub confidence: Confidence,
+    /// `On` once its precision on real code is known (plan §7).
+    pub default: DefaultState,
     pub change: ChangeRef,
     /// Markdown for `explain` and the docs page: what breaks and why, and
     /// what decides severity, confidence or silence. No headings; fixes,
@@ -281,6 +317,11 @@ pub struct RuleMeta {
 }
 
 impl RuleMeta {
+    /// Is it about the directory tree, not about the text of files?
+    pub fn reads_tree(&self) -> bool {
+        self.examples.iter().any(|e| e.path == TREE)
+    }
+
     pub fn category(&self) -> Category {
         match self.code.as_bytes().get(2) {
             Some(b'1') => Category::RefStorage,
@@ -317,6 +358,22 @@ pub trait Rule: Send + Sync {
     fn check_file(&self, _file: &FileCtx<'_>, _sink: &mut Sink) {}
     /// Fact and sequence checks. Spans are region byte offsets.
     fn check_unit(&self, _file: &FileCtx<'_>, _unit: &UnitCtx<'_>, _sink: &mut Sink) {}
+    /// Check of the directory tree, for rules with [`RuleMeta::reads_tree`].
+    /// The hit is placed in a file the rule names.
+    fn check_tree(&self, _root: &Path, _fact: &TreeFact) -> Option<TreeHit> {
+        None
+    }
+    /// Texts (ASCII case-insensitive) that make a file worth reading for
+    /// this rule, beyond [`crate::engine::DEFAULT_ANCHORS`].
+    fn anchors(&self) -> &'static [&'static str] {
+        &[]
+    }
+}
+
+/// A result of a tree rule: a hit in the file `rel`.
+pub struct TreeHit {
+    pub rel: String,
+    pub hit: Hit,
 }
 
 /// Where a hit is: file bytes, or bytes of one region of the current unit.
@@ -481,6 +538,10 @@ pub static RULES: &[&dyn Rule] = &[
     &g32xx::G3201,
     &g32xx::G3202,
     &g32xx::G3203,
+    &width::G3204,
+    &width::G3205,
+    &width::G3206,
+    &width::G3207,
     &g33xx::G3301,
     &g34xx::G3401,
     &g34xx::G3402,
@@ -491,8 +552,10 @@ pub static RULES: &[&dyn Rule] = &[
     &g34xx::G3407,
     &g35xx::G3501,
     &g36xx::G3601,
+    &g36xx::G3602,
     &g37xx::G3701,
     &g37xx::G3702,
+    &g38xx::G3801,
 ];
 
 /// Look a rule up by code or slug (case-insensitive code).
@@ -523,6 +586,7 @@ mod tests {
     #[test]
     fn rules_are_complete() {
         let premises = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("premises");
+        let mut wrong = Vec::new();
         for r in RULES {
             let m = r.meta();
             for fires in [true, false] {
@@ -530,10 +594,12 @@ mod tests {
                 assert!(n >= 3, "{}: {n} examples with fires={fires}", m.code);
             }
             for e in m.examples {
-                let hit = crate::engine::scan_text(e.path, e.text)
+                let hit = crate::engine::scan_example(e)
                     .iter()
                     .any(|f| f.code == m.code);
-                assert_eq!(hit, e.fires, "{}: {}: {}", m.code, e.path, e.text);
+                if hit != e.fires {
+                    wrong.push(format!("{} fires={hit}: {}: {}", m.code, e.path, e.text));
+                }
             }
             assert!(
                 m.explain.len() > 60 && !m.explain.contains('#') && m.change.text.ends_with('.'),
@@ -560,6 +626,7 @@ mod tests {
                 m.code
             );
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A fix must not claim to work on a Git that lacks what it uses.

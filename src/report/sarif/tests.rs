@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::Config;
-use crate::engine::scan_text;
-use crate::rules::RULES;
+use crate::engine::scan_example;
+use crate::rules::{DefaultState, RULES};
 use crate::{ScanOptions, scan};
 
 const OFFICIAL: &str = include_str!("../../../tests/sarif/sarif-schema-2.1.0.json");
@@ -220,7 +220,11 @@ fn suppressed_only_on_request() {
 fn rules_follow_the_policy() {
     let v = sarif(FILES, TOML, &all(), GITHUB);
     let rules = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), RULES.len() - 1);
+    let off = |r: &&&dyn crate::rules::Rule| r.meta().default == DefaultState::Off;
+    assert_eq!(
+        rules.len(),
+        RULES.len() - 1 - RULES.iter().filter(off).count()
+    );
     assert!(rules.iter().all(|r| r["id"] != "G3501"));
     let r = rules.iter().find(|r| r["id"] == "G3407").unwrap();
     assert_eq!(r["defaultConfiguration"]["level"], "note");
@@ -235,12 +239,12 @@ fn every_rule_example_is_valid() {
     let mut report = ScanReport::default();
     for r in RULES {
         for e in r.meta().examples.iter().filter(|e| e.fires) {
-            let found = scan_text(e.path, e.text);
+            let found = scan_example(e);
             assert!(found.iter().any(|f| f.code == r.meta().code), "{}", e.text);
             report.findings.extend(found);
         }
     }
-    let out = render(&report, &Policy::default(), RULES, &Options::default());
+    let out = render(&report, &Policy::all_on(), RULES, &Options::default());
     let v = serde_json::from_str(&out.text).unwrap();
     check(&v).unwrap();
     for r in RULES {

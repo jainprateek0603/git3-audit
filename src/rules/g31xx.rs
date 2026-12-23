@@ -2,8 +2,8 @@
 //! reflogs, HEAD and pseudorefs are no longer files in the git dir.
 
 use super::{
-    ALL_GIT, At, Confidence, Example, FactRule, FixTemplate, Hit, Out, Premise, PremiseStatus,
-    RuleMeta, Severity, UnitCtx, change,
+    ALL_GIT, At, Confidence, DefaultState, Example, FactRule, FixTemplate, Hit, Out, Premise,
+    PremiseStatus, RuleMeta, Severity, UnitCtx, change,
 };
 use crate::analyze::{AccessMode, Event, FileAccess};
 use crate::extract::{Lang, Region};
@@ -99,6 +99,7 @@ pub(super) static G3101: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::REFTABLE,
         explain: "Refs and reflogs live in `.git/reftable/`. `.git/refs/heads` is a file, not a directory, and `.git/packed-refs` and `.git/logs/` do not exist, so reading, listing or testing them finds nothing.\n\n\
                   Scripts that create their repositories with `--ref-format=files` are not reported, and a check for reftable in the same script lowers the confidence. A path built in code whose use is not visible is a warning.\n\n\
@@ -195,6 +196,7 @@ pub(super) static G3102: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::REFTABLE,
         explain: "Refs and reflogs live in `.git/reftable/`. Writing below `.git/refs/heads/` fails with `Not a directory`. Other ref files, such as `.git/refs/tags/v1` or `.git/packed-refs`, can be written, but Git ignores them without an error.",
         fixes: &[
@@ -254,6 +256,7 @@ pub(super) static G3103: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::REFTABLE,
         explain: "HEAD lives in `.git/reftable/`. The file `.git/HEAD` is still there, but it is a stub that always contains `ref: refs/heads/.invalid`.\n\n\
                   Existence checks such as `test -f .git/HEAD` keep working and are not reported. A path built in code whose use is not visible is reported with low confidence, which is hidden by default.",
@@ -325,6 +328,7 @@ pub(super) static G3104: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::REFTABLE,
         explain: "HEAD lives in `.git/reftable/`. Overwriting the stub file `.git/HEAD` does not move HEAD, and Git reports no error.",
         fixes: &[
@@ -372,6 +376,7 @@ pub(super) static G3105: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::REFTABLE,
         explain: "`ORIG_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `REBASE_HEAD`, `AUTO_MERGE` and `BISECT_EXPECTED_REV` are refs, so they live in `.git/reftable/` and not in files of their own. Shell prompts and hooks that test for these files stop noticing a cherry-pick, revert or rebase.\n\n\
                   `FETCH_HEAD` and `MERGE_HEAD` are still files, and so is state that is not a ref, such as `MERGE_MSG` or `rebase-merge/`. They are not reported.",

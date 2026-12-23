@@ -2,59 +2,72 @@
 
 # Rules
 
-20 rules. The same texts are printed by `git3-audit rules` and `git3-audit explain <code or name>`.
+26 rules. The same texts are printed by `git3-audit rules` and `git3-audit explain <code or name>`.
+
+Default: `note` rules report only notes and `off` rules do not run, until the config turns them on: `<code> = "on"` under `[rules]` in `.git3-audit.toml`.
 
 ## Ref storage
 
-| Code | Name | Severity | Confidence | Status | Finds |
-|---|---|---|---|---|---|
-| [G3101](G3101.md) | refs-file-read | error | high | enforced | reads refs or reflogs as files |
-| [G3102](G3102.md) | refs-file-write | error | high | enforced | writes refs or reflogs as files |
-| [G3103](G3103.md) | head-file-read | error | high | enforced | reads HEAD as a file |
-| [G3104](G3104.md) | head-file-write | error | high | enforced | writes HEAD as a file |
-| [G3105](G3105.md) | pseudoref-file-access | error | high | enforced | uses a pseudoref as a file |
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3101](G3101.md) | refs-file-read | on | error | high | enforced | reads refs or reflogs as files |
+| [G3102](G3102.md) | refs-file-write | on | error | high | enforced | writes refs or reflogs as files |
+| [G3103](G3103.md) | head-file-read | on | error | high | enforced | reads HEAD as a file |
+| [G3104](G3104.md) | head-file-write | on | error | high | enforced | writes HEAD as a file |
+| [G3105](G3105.md) | pseudoref-file-access | on | error | high | enforced | uses a pseudoref as a file |
 
 ## Object IDs
 
-| Code | Name | Severity | Confidence | Status | Finds |
-|---|---|---|---|---|---|
-| [G3201](G3201.md) | oid-regex-sha1-only | warning | high | enforced | object ID pattern matches only SHA-1 |
-| [G3202](G3202.md) | oid-regex-max-40 | warning | high | enforced | object ID pattern stops at 40 digits |
-| [G3203](G3203.md) | sha1-well-known-oid | error | high | enforced | hard-coded SHA-1 object ID |
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3201](G3201.md) | oid-regex-sha1-only | on | warning | high | enforced | object ID pattern matches only SHA-1 |
+| [G3202](G3202.md) | oid-regex-max-40 | on | warning | high | enforced | object ID pattern stops at 40 digits |
+| [G3203](G3203.md) | sha1-well-known-oid | on | error | high | enforced | hard-coded SHA-1 object ID |
+| [G3204](G3204.md) | oid-length-literal-check | off | warning | medium | enforced | object ID length compared with 40 |
+| [G3205](G3205.md) | oid-fixed-width-storage | off | warning | medium | enforced | field too small for a SHA-256 object ID |
+| [G3206](G3206.md) | oid-fixed-width-slice | off | warning | medium | enforced | object ID cut to 40 digits |
+| [G3207](G3207.md) | sha1-object-hashing | off | warning | medium | enforced | object ID computed with SHA-1 |
 
 ## Default branch
 
-| Code | Name | Severity | Confidence | Status | Finds |
-|---|---|---|---|---|---|
-| [G3301](G3301.md) | master-after-unpinned-init | error | high | enforced | `master` after `git init` without a pinned branch |
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3301](G3301.md) | master-after-unpinned-init | on | error | high | enforced | `master` after `git init` without a pinned branch |
 
 ## Removed commands and features
 
-| Code | Name | Severity | Confidence | Status | Finds |
-|---|---|---|---|---|---|
-| [G3401](G3401.md) | removed-whatchanged | error | high | broken since 2.51 | removed command |
-| [G3402](G3402.md) | removed-pack-redundant | error | high | broken since 2.41 | removed command |
-| [G3403](G3403.md) | removed-name-rev-stdin | error | high | enforced | removed option |
-| [G3404](G3404.md) | removed-grafts | warning | high | announced | uses the grafts file |
-| [G3405](G3405.md) | removed-legacy-remote-dirs | error | high | enforced | uses a legacy remote directory |
-| [G3406](G3406.md) | removed-comment-char-auto | error | high | enforced | removed setting |
-| [G3407](G3407.md) | removed-prefer-symlink-refs | warning | high | enforced | removed setting |
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3401](G3401.md) | removed-whatchanged | on | error | high | broken since 2.51 | removed command |
+| [G3402](G3402.md) | removed-pack-redundant | on | error | high | broken since 2.41 | removed command |
+| [G3403](G3403.md) | removed-name-rev-stdin | on | error | high | enforced | removed option |
+| [G3404](G3404.md) | removed-grafts | on | warning | high | announced | uses the grafts file |
+| [G3405](G3405.md) | removed-legacy-remote-dirs | on | error | high | enforced | uses a legacy remote directory |
+| [G3406](G3406.md) | removed-comment-char-auto | on | error | high | enforced | removed setting |
+| [G3407](G3407.md) | removed-prefer-symlink-refs | on | warning | high | enforced | removed setting |
 
 ## Building Git
 
-| Code | Name | Severity | Confidence | Status | Finds |
-|---|---|---|---|---|---|
-| [G3501](G3501.md) | git-source-build-needs-rust | error | medium | broken since 2.55 | Git built from source without a Rust toolchain |
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3501](G3501.md) | git-source-build-needs-rust | on | error | medium | broken since 2.55 | Git built from source without a Rust toolchain |
 
 ## Bare repositories
 
-| Code | Name | Severity | Confidence | Status | Finds |
-|---|---|---|---|---|---|
-| [G3601](G3601.md) | bare-repo-implicit-discovery | error | high | enforced | git command inside a bare repository without naming it |
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3601](G3601.md) | bare-repo-implicit-discovery | on | error | high | enforced | git command inside a bare repository without naming it |
+| [G3602](G3602.md) | embedded-bare-repo | note | warning | high | enforced | bare repository inside the tree |
 
 ## Hash mismatch with a remote
 
-| Code | Name | Severity | Confidence | Status | Finds |
-|---|---|---|---|---|---|
-| [G3701](G3701.md) | init-then-fetch-hash-mismatch | error | high | enforced | fetch into a fresh `git init` without a pinned object format |
-| [G3702](G3702.md) | init-then-push-hash-mismatch | error | high | enforced | push from a fresh `git init` without a pinned object format |
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3701](G3701.md) | init-then-fetch-hash-mismatch | on | error | high | enforced | fetch into a fresh `git init` without a pinned object format |
+| [G3702](G3702.md) | init-then-push-hash-mismatch | on | error | high | enforced | push from a fresh `git init` without a pinned object format |
+
+## Ecosystem
+
+| Code | Name | Default | Severity | Confidence | Status | Finds |
+|---|---|---|---|---|---|---|
+| [G3801](G3801.md) | actions-checkout-default-hash | off | note | medium | enforced | `actions/checkout` depends on the default object format |

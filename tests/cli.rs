@@ -30,7 +30,8 @@ fn scan_empty_dir_is_clean() {
         .assert()
         .code(0)
         .stdout(
-            predicate::str::starts_with("0 findings\nscanned 0 files\n")
+            predicate::str::starts_with("0 findings\nrules: 21 run")
+                .and(predicate::str::contains("\nscanned 0 files\n"))
                 .and(predicate::str::contains("does not mean ready")),
         );
 }
@@ -54,6 +55,8 @@ fn unimplemented_subcommands_exit_2() {
         .stderr(predicate::str::contains("not implemented yet"));
 }
 
+const OFF: &str = "5 off by default (G3204, G3205, G3206, G3207, G3801)";
+
 #[test]
 fn scan_reports_coverage() {
     let dir = tempfile::tempdir().unwrap();
@@ -67,7 +70,7 @@ fn scan_reports_coverage() {
         .assert()
         .code(0)
         .stdout(
-            "0 findings\nscanned 2 files (github-workflow 1, shell 1)\ngit calls: 1 (0 parse-degraded, 0 via a variable)\nno git reference: 1\nnot scanned: unclassified 1\n0 findings does not mean ready for Git 3.0: only known patterns in the files above are checked, so also run your tests with Git 3.0 defaults\n",
+            "0 findings\nrules: 21 run (only notes by default: G3602), 5 off by default (G3204, G3205, G3206, G3207, G3801)\nscanned 2 files (github-workflow 1, shell 1)\ngit calls: 1 (0 parse-degraded, 0 via a variable)\nno git reference: 1\nnot scanned: unclassified 1\n0 findings does not mean ready for Git 3.0: only known patterns in the files above are checked, so also run your tests with Git 3.0 defaults\n",
         );
 }
 
@@ -80,7 +83,7 @@ fn rules_lists_every_rule() {
         let line = text.lines().find(|l| l.starts_with(m.code)).unwrap();
         assert!(line.contains(m.slug) && line.contains(m.title), "{line}");
     }
-    assert!(text.contains("20 rules."), "{text}");
+    assert!(text.contains("26 rules."), "{text}");
 }
 
 #[test]
@@ -178,12 +181,14 @@ fn footer_names_every_gap() {
         .assert()
         .code(0)
         .stdout(
-            predicate::str::contains("rules: 19 run, 1 off in the config\n")
-                .and(predicate::str::contains("(makefile 1, shell 1, yaml 1)"))
-                .and(predicate::str::contains("not fully parsed: 1 "))
-                .and(predicate::str::contains("binary 1, docs 1"))
-                .and(predicate::str::contains("1 file(s) not valid UTF-8"))
-                .and(predicate::str::contains("0 findings does not mean ready")),
+            predicate::str::contains(format!(
+                "rules: 20 run (only notes by default: G3602), 1 off in the config, {OFF}\n"
+            ))
+            .and(predicate::str::contains("(makefile 1, shell 1, yaml 1)"))
+            .and(predicate::str::contains("not fully parsed: 1 "))
+            .and(predicate::str::contains("binary 1, docs 1"))
+            .and(predicate::str::contains("1 file(s) not valid UTF-8"))
+            .and(predicate::str::contains("0 findings does not mean ready")),
         )
         .stderr(predicate::str::contains("note[yaml-parse]: bad.yml"));
 }
@@ -743,4 +748,138 @@ fn ignore_checks() {
     assert_eq!(n["descriptor"]["id"], "denied-ignore");
     assert_eq!(n["level"], "error");
     scan(&["--deny-blanket-ignores", "--no-inline-ignores"]).code(2);
+}
+
+/// Off, note and on mean the same in all reports, baselines and ignore checks.
+#[test]
+fn default_states_in_every_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |p: &str, t: &str| {
+        let path = dir.path().join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, t).unwrap();
+    };
+    let length = "[ ${#sha} -eq 40 ] # git3-audit: ignore[G3204] SHA-1 only\n";
+    write("a.sh", &format!("[ ${{#sha}} -eq 40 ]\n{length}"));
+    write("x.git/HEAD", "ref: refs/heads/main\n");
+    write("x.git/objects/.gitkeep", "");
+    write("x.git/refs/.gitkeep", "");
+    let entry = "[[ignore]]\nrules = [\"G3204\"]\npaths = [\"gone.sh\"]\n";
+    let on = "[rules]\nG3204 = \"on\"\nG3602 = \"on\"\n";
+    let run = |args: &[&str], code: i32| {
+        let mut c = git3_audit();
+        c.arg("scan").arg(dir.path()).args(args);
+        let out = c.env_remove("GITHUB_STEP_SUMMARY").assert().code(code);
+        let out = out.get_output();
+        (
+            String::from_utf8(out.stdout.clone()).unwrap(),
+            String::from_utf8(out.stderr.clone()).unwrap(),
+        )
+    };
+    let json = |args: &[&str], code: i32| -> serde_json::Value {
+        let args = [&["--report", "json"], args].concat();
+        serde_json::from_str(&run(&args, code).0).unwrap()
+    };
+    let codes = |v: &serde_json::Value| -> Vec<String> {
+        let all = v["findings"].as_array().unwrap().iter();
+        all.map(|f| {
+            let s = |k: &str| f[k].as_str().unwrap().to_string();
+            format!("{} {} {}", s("code"), s("severity"), s("path"))
+        })
+        .collect()
+    };
+    let sarif = |code: i32| {
+        let args = ["--report", "sarif", "--fail-on", "warning"];
+        let v: serde_json::Value = serde_json::from_str(&run(&args, code).0).unwrap();
+        let run = &v["runs"][0];
+        let has = |id: &str| {
+            let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
+            let rule = rules.iter().find(|r| r["id"] == id);
+            rule.map(|r| {
+                r["defaultConfiguration"]["level"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+        };
+        let levels: Vec<String> = run["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["level"].as_str().unwrap().to_string())
+            .collect();
+        (has("G3204"), has("G3602"), levels)
+    };
+    let some = |s: &str| Some(s.to_string());
+
+    // default: G3204 is off, G3602 reports a note
+    write(".git3-audit.toml", entry);
+    let v = json(&["--fail-on", "warning", "--report-unused-ignores"], 0);
+    assert_eq!(codes(&v), ["G3602 note x.git/HEAD"]);
+    let s = &v["summary"];
+    assert_eq!(s["unused_ignores"], 0, "nobody looked");
+    assert_eq!((&s["rules_run"], &s["rules_off"]), (&21.into(), &5.into()));
+    assert_eq!(s["rules_off_by_default"][0], "G3204");
+    assert_eq!(s["rules_note_by_default"][0], "G3602");
+    assert_eq!(sarif(0), (None, some("note"), vec!["note".to_string()]));
+    let github = run(&["--report", "github"], 0).0;
+    assert!(github.contains("::notice ") && !github.contains("::warning "));
+    let human = run(&[], 0).0;
+    assert!(
+        human.contains("note[G3602]") && human.contains(OFF),
+        "{human}"
+    );
+    assert!(
+        human.contains("to ignore: an `[[ignore]]` entry"),
+        "{human}"
+    );
+
+    // on: both are warnings
+    write(".git3-audit.toml", &format!("{on}{entry}"));
+    let v = json(&["--fail-on", "warning", "--report-unused-ignores"], 1);
+    assert_eq!(
+        codes(&v),
+        ["G3204 warning a.sh", "G3602 warning x.git/HEAD"]
+    );
+    assert_eq!(v["summary"]["suppressed"]["inline"], 1);
+    assert_eq!(v["summary"]["unused_ignores"], 1, "gone.sh");
+    let both = vec!["warning".to_string(); 2];
+    assert_eq!(sarif(1), (some("warning"), some("warning"), both));
+    let github = run(&["--report", "github"], 0).0;
+    assert_eq!(github.matches("\n::warning ").count(), 2, "{github}");
+    assert!(run(&[], 0).0.contains("4 off by default (G3205,"));
+
+    // an ignore entry for the folder, and a list without the repository
+    let folder = "[[ignore]]\nrules = [\"G3602\"]\npaths = [\"x.git/\"]\n";
+    write(".git3-audit.toml", &format!("{on}{folder}"));
+    let v = json(&["--report-unused-ignores"], 0);
+    assert_eq!(codes(&v), ["G3204 warning a.sh"]);
+    assert_eq!(v["summary"]["suppressed"]["config"], 1);
+    assert_eq!(v["summary"]["unused_ignores"], 0);
+    write(".git3-audit.toml", on);
+    write("list", "a.sh\nx.git/refs/.gitkeep\n");
+    let list = dir.path().join("list");
+    let v = json(&["--files-from", list.to_str().unwrap()], 0);
+    assert_eq!(codes(&v), ["G3204 warning a.sh"]);
+
+    // a baseline of both, then with G3204 off again, then without the folder
+    git3_audit()
+        .arg("baseline")
+        .arg(dir.path())
+        .assert()
+        .code(0);
+    let file = dir.path().join(".git3-audit-baseline.json");
+    let known = ["--baseline", file.to_str().unwrap()];
+    let fixed = |v: &serde_json::Value| v["summary"]["baseline"]["fixed"].clone();
+    let v = json(&known, 0);
+    assert_eq!((codes(&v).len(), fixed(&v)), (0, 0.into()));
+    write(".git3-audit.toml", "");
+    let v = json(&known, 0);
+    assert_eq!(
+        (codes(&v).len(), fixed(&v)),
+        (0, 0.into()),
+        "off is not fixed"
+    );
+    std::fs::remove_dir_all(dir.path().join("x.git/objects")).unwrap();
+    assert_eq!(fixed(&json(&known, 0)), 1, "no repository any more");
 }

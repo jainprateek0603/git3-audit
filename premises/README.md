@@ -47,6 +47,10 @@ On a Git without the 3.0 changes (`--mode next` against plain Git 2.55, 2026-12-
 
 All fixes pass on plain 2.55 and in sim; G3701's `ls-remote --show-object-format` variant skips below 2.98.
 
+## Rules added on 2026-12-23
+
+G3204, G3205, G3206, G3207, G3602 and G3801 were run in `sim` (Git 2.55) only: every premise and fix passes. They have not run on git-next or on Git 2.25 yet; CI does both. G3205 has no fix script: its fix (a wider column) does not use Git, and its premise measures the size of an ID.
+
 ## Status (2026-12-11)
 
 `next` = git-next 2.98.0-rc1 (`ghcr.io/jainprateek0603/git-next:2.98.0-rc1`), `--strict --all`: **19 premises pass, 15 fixes pass, 0 skipped**, G3501 n/a. `sim` = Git 2.55 with injected defaults.

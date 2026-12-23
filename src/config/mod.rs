@@ -10,7 +10,8 @@
 //! min_confidence = "medium"   # high | medium | low
 //!
 //! [rules]
-//! G3204 = "off"
+//! G3103 = "off"
+//! G3204 = "on"                # rules that are off or only notes by default
 //! G3101 = { severity = "note" }
 //!
 //! [[ignore]]
@@ -28,7 +29,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 
 use crate::Error;
-use crate::rules::{Confidence, Rule, Severity};
+use crate::rules::{Confidence, DefaultState, Rule, RuleMeta, Severity};
 use crate::suppress::baseline::Baseline;
 use crate::version::{DEFAULT_MIN_GIT, GitVersion};
 
@@ -95,7 +96,8 @@ pub struct Config {
     pub ignore: Vec<toml::Spanned<IgnoreEntry>>,
 }
 
-/// `G3204 = "off"` or `G3101 = { severity = "note" }`.
+/// `G3204 = "on"` or `G3101 = { severity = "note" }`. A severity also turns a
+/// rule on, unless `enabled = false`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum RuleSetting {
@@ -198,7 +200,8 @@ pub struct Policy {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct RulePolicy {
-    off: bool,
+    /// `None`: the rule's default state.
+    on: Option<bool>,
     severity: Option<Severity>,
 }
 
@@ -242,6 +245,22 @@ impl Default for Policy {
 }
 
 impl Policy {
+    /// Every rule on with its own severity.
+    #[cfg(test)]
+    pub(crate) fn all_on() -> Policy {
+        let on = RulePolicy {
+            on: Some(true),
+            severity: None,
+        };
+        Policy {
+            rules: crate::rules::RULES
+                .iter()
+                .map(|r| (r.meta().code, on))
+                .collect(),
+            ..Policy::default()
+        }
+    }
+
     /// Load the config named by `source` and merge: flag > file > default.
     /// Returns warnings (unknown rule IDs) for stderr.
     pub fn resolve(
@@ -316,9 +335,9 @@ impl Policy {
             };
             let p = policy.rules.entry(code).or_default();
             match setting {
-                RuleSetting::Toggle(t) => p.off = *t == Toggle::Off,
+                RuleSetting::Toggle(t) => p.on = Some(*t == Toggle::On),
                 RuleSetting::Table(t) => {
-                    p.off = t.enabled == Some(false);
+                    p.on = t.enabled.or(t.severity.map(|_| true));
                     p.severity = t.severity;
                 }
             }
@@ -362,17 +381,30 @@ impl Policy {
         Ok((policy, warnings))
     }
 
-    /// Is the rule turned off?
-    pub fn is_off(&self, code: &str) -> bool {
-        self.rules.get(code).is_some_and(|p| p.off)
+    fn on(&self, rule: &RuleMeta) -> Option<bool> {
+        self.rules.get(rule.code).and_then(|p| p.on)
     }
 
-    /// Severity after a `[rules]` override.
-    pub fn severity(&self, code: &str, default: Severity) -> Severity {
-        self.rules
-            .get(code)
-            .and_then(|p| p.severity)
-            .unwrap_or(default)
+    /// Is the rule off, in the config or by default?
+    pub fn is_off(&self, rule: &RuleMeta) -> bool {
+        !self.on(rule).unwrap_or(rule.default != DefaultState::Off)
+    }
+
+    /// Off only because the config does not turn it on.
+    pub fn is_off_by_default(&self, rule: &RuleMeta) -> bool {
+        self.on(rule).is_none() && self.is_off(rule)
+    }
+
+    /// Severity of a finding: the config's, or else `hit`'s or the rule's
+    /// own, which a rule in the default state `Note` has only when turned on.
+    pub fn severity(&self, rule: &RuleMeta, hit: Option<Severity>) -> Severity {
+        if let Some(s) = self.rules.get(rule.code).and_then(|p| p.severity) {
+            s
+        } else if rule.default == DefaultState::Note && self.on(rule).is_none() {
+            Severity::Note
+        } else {
+            hit.unwrap_or(rule.severity)
+        }
     }
 
     /// The `[[ignore]]` entry that covers `code` at `path` (scan-root relative, `/`).
@@ -402,12 +434,17 @@ impl Policy {
     }
 
     /// Entries, and rules and paths in them, that matched no finding: a
-    /// message each. Nothing is said about rules that are off and about
-    /// entries for `unread` files, because nobody looked.
-    pub fn unused_ignores(&self, used: &IgnoreUse, unread: &[&str]) -> Vec<String> {
+    /// message each. Nothing is said about rules that did not run (`ran`) and
+    /// about entries for `unread` files, because nobody looked.
+    pub fn unused_ignores(
+        &self,
+        used: &IgnoreUse,
+        unread: &[&str],
+        ran: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         for (i, ig) in self.ignores.iter().enumerate() {
-            let all_off = !ig.rules.is_empty() && ig.rules.iter().all(|c| self.is_off(c));
+            let all_off = !ig.rules.is_empty() && !ig.rules.iter().any(|c| ran(c));
             if all_off || unread.iter().any(|p| ig.globs.is_match(p)) {
                 continue;
             }
@@ -416,7 +453,7 @@ impl Policy {
                 .rules
                 .iter()
                 .copied()
-                .filter(|c| unused(IgnorePart::Rule(c)) && !self.is_off(c))
+                .filter(|c| unused(IgnorePart::Rule(c)) && ran(c))
                 .collect();
             let paths: Vec<String> = (0..ig.paths.len())
                 .filter(|p| unused(IgnorePart::Path(*p)))
@@ -483,7 +520,7 @@ impl fmt::Display for FailOn {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::rules::{PremiseStatus, RuleMeta};
+    use crate::rules::PremiseStatus;
 
     pub(crate) struct Dummy(pub &'static RuleMeta);
     impl Rule for Dummy {
@@ -498,6 +535,7 @@ pub(crate) mod tests {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: crate::rules::change::SHA256,
         explain: "test",
         fixes: &[],
@@ -530,8 +568,8 @@ reason = "old"
         assert_eq!(p.min_git, GitVersion::new(2, 28, 0));
         assert_eq!(p.fail_on, FailOn::Warning);
         assert_eq!(p.min_confidence, Confidence::Low);
-        assert_eq!(p.severity("G3999", Severity::Error), Severity::Note);
-        assert!(!p.is_off("G3999"));
+        assert_eq!(p.severity(&META, None), Severity::Note);
+        assert!(!p.is_off(&META));
         assert!(p.path_ignore("G3999", "legacy/a/b.sh").is_some());
         assert!(p.path_ignore("G3999", "t/deep/x.bats").is_some());
         assert!(p.path_ignore("G3999", "src/legacy/b.sh").is_none());
@@ -553,7 +591,7 @@ reason = "old"
     #[test]
     fn off_and_unknown_rules() {
         let (p, w) = policy("[rules]\nG3999 = \"off\"\nG1234 = \"off\"\n").unwrap();
-        assert!(p.is_off("G3999"));
+        assert!(p.is_off(&META) && !p.is_off_by_default(&META));
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("G1234"));
         // An entry naming only unknown rules does not become "all rules".
@@ -564,11 +602,59 @@ reason = "old"
     }
 
     #[test]
+    fn default_states_and_config() {
+        let meta = |default| RuleMeta {
+            default,
+            severity: Severity::Warning,
+            ..META
+        };
+        let (on, note, off) = (
+            meta(DefaultState::On),
+            meta(DefaultState::Note),
+            meta(DefaultState::Off),
+        );
+        let hit = Some(Severity::Error);
+        // [rules] line → (off, by default, severity of a hit) per state
+        let check = |line: &str, want: [(bool, bool, Severity); 3]| {
+            let (p, _) = policy(&format!("[rules]\n{line}\n")).unwrap();
+            let got = [&on, &note, &off]
+                .map(|m| (p.is_off(m), p.is_off_by_default(m), p.severity(m, hit)));
+            assert_eq!(got, want, "{line}");
+        };
+        use Severity::{Error, Note, Warning};
+        let default = [
+            (false, false, Error),
+            (false, false, Note),
+            (true, true, Error),
+        ];
+        check("", default);
+        check("G3999 = {}", default);
+        check("G3999 = \"on\"", [(false, false, Error); 3]);
+        check("G3999 = { enabled = true }", [(false, false, Error); 3]);
+        check(
+            "G3999 = \"off\"",
+            [
+                (true, false, Error),
+                (true, false, Error),
+                (true, false, Error),
+            ],
+        );
+        check(
+            "G3999 = { severity = \"warning\" }",
+            [(false, false, Warning); 3],
+        );
+        check(
+            "G3999 = { enabled = false, severity = \"warning\" }",
+            [(true, false, Warning); 3],
+        );
+    }
+
+    #[test]
     fn unused_ignores_name_the_line_and_the_part() {
         let toml = "# c\n\n[[ignore]]\npaths = [\"a/\", \"b/\"]\n\n[[ignore]]\nrules = [\"G3999\"]\npaths = [\"c.sh\"]\n";
         let (p, _) = policy(toml).unwrap();
         let mut used = IgnoreUse::new();
-        let all = p.unused_ignores(&used, &[]);
+        let all = p.unused_ignores(&used, &[], |_| true);
         assert_eq!(
             all,
             [
@@ -576,18 +662,22 @@ reason = "old"
                 "line 6: this [[ignore]] entry matches no finding (G3999 in `c.sh`)",
             ]
         );
-        assert_eq!(p.unused_ignores(&used, &["b/x.sh"]), all[1..]);
+        assert_eq!(p.unused_ignores(&used, &["b/x.sh"], |_| true), all[1..]);
         p.mark_ignores("G3999", "a/x.sh", &mut used);
         p.mark_ignores("G3101", "c.sh", &mut used);
         assert_eq!(
-            p.unused_ignores(&used, &[])[0],
+            p.unused_ignores(&used, &[], |_| true)[0],
             "line 3: paths of this [[ignore]] entry that match no finding: `b/`"
         );
         p.mark_ignores("G3999", "c.sh", &mut used);
-        assert_eq!(p.unused_ignores(&used, &[]).len(), 1);
+        assert_eq!(p.unused_ignores(&used, &[], |_| true).len(), 1);
         // The rule did not run: nobody knows.
         let (p, _) = policy(&format!("[rules]\nG3999 = \"off\"\n{toml}")).unwrap();
-        assert_eq!(p.unused_ignores(&IgnoreUse::new(), &[]).len(), 1);
+        assert_eq!(
+            p.unused_ignores(&IgnoreUse::new(), &[], |c| c != "G3999")
+                .len(),
+            1
+        );
     }
 
     #[test]

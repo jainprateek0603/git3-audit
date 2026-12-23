@@ -179,6 +179,12 @@ fn walk(src: &str) -> Result<Vec<Scalar>, WalkError> {
     Ok(out)
 }
 
+/// Every value with its key path and byte range; `None` if the file cannot be
+/// parsed.
+pub(super) fn scalars(src: &str) -> Option<Vec<Scalar>> {
+    walk(src).ok()
+}
+
 fn path_of(frames: &[Frame]) -> Vec<String> {
     frames
         .iter()

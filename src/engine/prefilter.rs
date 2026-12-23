@@ -4,7 +4,10 @@
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 
-/// Anchors until rules carry their own (arch §5, rule metadata `anchors`).
+use crate::rules::Rule;
+
+/// Anchors of every scan. Rules that are off by default add their own
+/// (`Rule::anchors`), so that they cost nothing while they are off.
 pub const DEFAULT_ANCHORS: &[&str] = &[
     "git",
     ".git/",
@@ -35,6 +38,12 @@ impl Prefilter {
             .build(anchors)
             .expect("anchors are small literals");
         Prefilter { ac }
+    }
+
+    pub fn for_rules(rules: &[&dyn Rule]) -> Prefilter {
+        let mut anchors = DEFAULT_ANCHORS.to_vec();
+        anchors.extend(rules.iter().flat_map(|r| r.anchors()));
+        Prefilter::new(&anchors)
     }
 
     /// Any anchor anywhere in `text`.

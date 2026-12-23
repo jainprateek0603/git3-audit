@@ -9,7 +9,7 @@ use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
 
 use super::{by_severity, github, join, text};
 use crate::ScanReport;
-use crate::rules::{Finding, Severity};
+use crate::rules::{self, Finding, Severity};
 
 /// Print to stdout; colour follows `NO_COLOR`, `CLICOLOR_FORCE` and TTY
 /// detection (anstream). `token`: keep GitHub's runner from reading commands
@@ -103,12 +103,18 @@ fn finding(f: &Finding) -> Vec<Group<'_>> {
             r.start.column
         )));
     }
+    // A file such as `HEAD` cannot hold a comment.
+    let tree = rules::find(rules::RULES, f.code).is_some_and(|r| r.meta().reads_tree());
+    let ignore = if tree {
+        "an `[[ignore]]` entry in `.git3-audit.toml`".to_string()
+    } else {
+        format!("`# git3-audit: ignore[{}] <reason>`", f.code)
+    };
     group = group.element(Level::NOTE.message(format!(
-        "confidence {}, change {}; see `git3-audit explain {}`; to ignore: `# git3-audit: ignore[{}] <reason>`",
+        "confidence {}, change {}; see `git3-audit explain {}`; to ignore: {ignore}",
         f.confidence,
         f.status.as_str(),
         f.code,
-        f.code
     )));
     vec![group]
 }
@@ -170,12 +176,20 @@ pub fn footer(report: &ScanReport) -> String {
             report.below_confidence
         );
     }
-    if report.rules_off > 0 {
-        let _ = writeln!(
-            out,
-            "rules: {} run, {} off in the config",
-            report.rules_run, report.rules_off
-        );
+    let (off, notes) = (&report.off_by_default, &report.note_by_default);
+    if report.rules_off + notes.len() > 0 {
+        let _ = write!(out, "rules: {} run", report.rules_run);
+        if !notes.is_empty() {
+            let _ = write!(out, " (only notes by default: {})", notes.join(", "));
+        }
+        let by_config = report.rules_off - off.len();
+        if by_config > 0 {
+            let _ = write!(out, ", {by_config} off in the config");
+        }
+        if !off.is_empty() {
+            let _ = write!(out, ", {} off by default ({})", off.len(), off.join(", "));
+        }
+        out.push('\n');
     }
     let kinds = join(report.by_kind.iter().map(|(k, n)| format!("{k} {n}")));
     let files = if report.files_scanned == 1 {

@@ -135,6 +135,50 @@ pub fn code_literals(lang: crate::classify::CodeLang, src: &str) -> Vec<CodeLite
         .collect()
 }
 
+/// A token of source code, for rules about expressions (G3204 to G3207).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CodeToken {
+    Word(Span),
+    /// Decimal digits.
+    Num(Span),
+    Str {
+        span: Span,
+        /// Between the quotes.
+        inner: Span,
+        /// Has an interpolation.
+        dynamic: bool,
+    },
+    Punct(u8, usize),
+}
+
+/// Tokens of source code in `lang`, without comments and regexes.
+pub(crate) fn code_tokens(lang: crate::classify::CodeLang, src: &str) -> Vec<CodeToken> {
+    let mut out: Vec<CodeToken> = Vec::new();
+    for t in code_lex::tokenize(lang, src) {
+        let token = match t {
+            code_lex::Tok::Str(l) => CodeToken::Str {
+                span: l.span,
+                inner: l.inner,
+                dynamic: l.dynamic,
+            },
+            code_lex::Tok::Regex(_) => continue,
+            code_lex::Tok::Ident(s) => CodeToken::Word(s),
+            code_lex::Tok::Punct(c, i) if c.is_ascii_digit() => {
+                if let Some(CodeToken::Num(n)) = out.last_mut()
+                    && n.end == i
+                {
+                    n.end += 1;
+                    continue;
+                }
+                CodeToken::Num(i..i + 1)
+            }
+            code_lex::Tok::Punct(c, i) => CodeToken::Punct(c, i),
+        };
+        out.push(token);
+    }
+    out
+}
+
 /// Strings, regex literals and comments of source code in `lang`.
 pub(crate) fn code_opaque(lang: crate::classify::CodeLang, src: &str) -> Vec<Span> {
     let mut out = Vec::new();

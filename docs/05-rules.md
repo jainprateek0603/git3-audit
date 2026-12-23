@@ -11,6 +11,7 @@
   - `announced`: in BreakingChanges.adoc but not yet gated.
   - `proposed`: `seen` only.
 - `GITDIR/…` means any git-dir spelling normalised by `paths.rs` (`.git/`, `$GIT_DIR/`, `$(git rev-parse --git-dir)/`, `--git-path`, …).
+- **Default state:** `on`; `note` = runs, but reports only notes; `off` = does not run. `<code> = "on"` under `[rules]` gives a rule its own severity, and naming a severity also turns it on.
 - "Fix" lists the best portable variant first. `min_git` comes from [04 §6.5](04-architecture.md#65-fix-model-version-aware-v16-adr-11).
 
 ## Summary
@@ -25,10 +26,10 @@
 | G3201 | oid-regex-sha1-only | warning | high | enforced (C1) | v0.1 |
 | G3202 | oid-regex-max-40 | warning | high | enforced (C1) | v0.1 |
 | G3203 | sha1-well-known-oid | error/warning | high | enforced (C1) | v0.1 |
-| G3204 | oid-length-literal-check | warning | medium | enforced (C1) | v0.2 |
-| G3205 | oid-fixed-width-storage | warning | medium | enforced (C1) | v0.2 |
-| G3206 | oid-fixed-width-slice | warning | medium | enforced (C1) | v0.2 |
-| G3207 | sha1-object-hashing | warning | medium | enforced (C1) | v0.2 |
+| G3204 | oid-length-literal-check | warning (off) | medium | enforced (C1) | v0.2 |
+| G3205 | oid-fixed-width-storage | warning (off) | medium | enforced (C1) | v0.2 |
+| G3206 | oid-fixed-width-slice | warning (off) | medium | enforced (C1) | v0.2 |
+| G3207 | sha1-object-hashing | warning (off) | medium | enforced (C1) | v0.2 |
 | G3301 | master-after-unpinned-init | error | high/medium | enforced (C3) | v0.1 |
 | G3401 | removed-whatchanged | error | high | already-broken(2.51) | v0.1 |
 | G3402 | removed-pack-redundant | error | high | already-broken(2.41) | v0.1 |
@@ -39,7 +40,7 @@
 | G3407 | removed-prefer-symlink-refs | warning | high | enforced (R6) | v0.1 |
 | G3501 | git-source-build-needs-rust | error/warning | medium | already-broken(2.55) / C5 | v0.1 |
 | G3601 | bare-repo-implicit-discovery | error | high/medium | enforced (C4) | v0.1 |
-| G3602 | embedded-bare-repo | warning | high | enforced (C4) | v0.2 |
+| G3602 | embedded-bare-repo | warning (note) | high | enforced (C4) | v0.2 |
 | G3701 | init-then-fetch-hash-mismatch | error | high/medium | enforced (C1) | v0.1 |
 | G3702 | init-then-push-hash-mismatch | error | high/medium | enforced (C1) | v0.1 |
 | G3801 | actions-checkout-default-hash | note (off) | medium | ecosystem advisory | v0.2 |
@@ -177,25 +178,45 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
   - empty tree: `$(git hash-object -t tree /dev/null)`;
   - empty blob: `$(git hash-object -t blob /dev/null)`. Verified in bash; PowerShell is an open item.
 
-### G3204 `oid-length-literal-check` (v0.2, medium)
+### G3204 to G3207: shared rules
 
-- **Fires on:** `len(x) == 40`, `${#x} -eq 40`, `x.length === 40`, `strlen(x) == 40`, `x.len() == 40`, `size() == 40`, where `x` matches `(?i)sha|oid|hash|commit|rev|object_?id`.
+- **Default:** off, until their precision is known on the M5 corpus (first numbers: [dogfood.md](dogfood.md)). Turn one on with `G3204 = "on"` under `[rules]`.
+- **Names.** An *OID-ish* name stands for one object ID. It is split into words (`headSha` → `head`, `sha`):
+  - `sha`, `oid`, `object_id`, `commit_id`, `tree_hash`, `headsha`, and `commit` alone or with words such as `new`, `parent`, `id`;
+  - `hash`, `sha1`, `rev`, `revision` also name other things: confidence −1 in a file that never mentions Git (`github.com` in an import does not count);
+  - never plurals (`len(commits) == 40` counts commits), and never with a word such as `message`, `author`, `short`, `count`, `sha256`.
+- **Silent** when a bare `64` or SHA-256 appears within 3 lines (G3205: SHA-256 within 1 line; G3207: within 10, in shell 5).
+- **Where:** source code, interpolated strings, shell in every file kind, Makefile recipes, PowerShell. Not in `.cmd`/`.bat`.
+
+### G3204 `oid-length-literal-check` (v0.2, medium, off)
+
+- **Fires on:** `len(x) == 40`, `${#x} -eq 40`, `x.length === 40`, `strlen(x) == 40`, `x.len() == 40`, `x.size() == 40`, `$x.Length -eq 40`, also with `!=`, `>` and `<=`, with the 40 on the left, and in `assertEqual(len(x), 40)`.
+- **Silent:** `<` and `>=`: a longer ID still counts as full.
+- **Not seen:** `[ $(printf %s "$sha" | wc -c) -eq 40 ]`, `case 40:`, a named constant (`const hashLen = 40`).
 - **Fix:** accept 40 or 64, or branch on `git rev-parse --show-object-format`.
+- **Premise:** `${#sha}` = 64 on git-next.
 
-### G3205 `oid-fixed-width-storage` (v0.2, medium)
+### G3205 `oid-fixed-width-storage` (v0.2, medium, off)
 
-- **Fires on:** `CHAR(40)`, `VARCHAR(40)`, `BINARY(20)`, `max_length=40`, `limit: 40`, `@db.Char(40)`, `String(40)`, `[20]byte`, `[u8; 20]`, `byte[20]`, when the same declaration names an OID-ish identifier.
+- **Fires on:** `CHAR(40)`, `VARCHAR(40)`, `BINARY(20)`, `max_length=40`, `limit: 40`, `@db.Char(40)`, `String(40)`, `[20]byte`, `[u8; 20]`, `byte[20]`, `char sha[41]` (C), `gorm:"size:40"`, when the same declaration names an OID-ish identifier. In SQL this is the column; SQL is also read in strings, scripts, recipes and YAML. For a C array only its own name counts.
+- **Low confidence:** 20 bytes under `hash`, `sha1` or `rev`, even in a file that mentions Git: any SHA-1 digest has that size.
+- **Silent:** `hash[20]` next to a hash context (`SHA1_CTX *ctx`): the output of a SHA-1 implementation.
+- **Not seen:** a column whose name and type are on different YAML lines (Liquibase).
 - **Fix:** widen to 64 chars or 32 bytes. Existing rows stay valid; new SHA-256 repos need the room.
+- **Premise:** an ID has more than 40 digits and 32 bytes on git-next.
 
-### G3206 `oid-fixed-width-slice` (v0.2, medium)
+### G3206 `oid-fixed-width-slice` (v0.2, medium, off)
 
-- **Fires on:** `cut -c1-40`, `${x:0:40}`, `x[:40]`, `substr(x,1,40)`, `.substring(0, 40)` on OID-ish variables. Also loose-object splits `${x:2:38}` / `x[2:40]` near `objects/`.
-- **Fix:** don't truncate full IDs. Loose path is `${oid:0:2}/${oid:2}`. Prefer `git cat-file` over reading `objects/` directly.
+- **Fires on:** `${x:0:40}`, `x[:40]`, `x[0..40]`, `substr(x,1,40)`, `.substring(0, 40)`, `$x[0..39]` on OID-ish variables, or when the result is assigned to one (`sha = line[:40]`). `cut -c1-40`, `head -c40` and `awk '{print substr($1,1,40)}'` behind a Git command that prints full IDs or `echo "$sha"`. Also loose-object splits `${x:2:38}` / `x[2:40]`.
+- **Silent:** `git log --oneline | cut -c1-40` (cuts text, not an ID).
+- **Fix:** take the whole field (`cut -f1`); don't truncate full IDs. Loose path is `${oid:0:2}/${oid:2}`. Prefer `git cat-file` over reading `objects/` directly.
+- **Premise:** 40 digits are not the ID, and `update-index --cacheinfo` rejects them; the loose object has 62 digits after the folder.
 
-### G3207 `sha1-object-hashing` (v0.2, medium)
+### G3207 `sha1-object-hashing` (v0.2, medium, off)
 
-- **Fires on:** hand-rolled object hashing, i.e. SHA-1 over a `"blob <len>\0"`, `"tree "` or `"commit "` header (`hashlib.sha1(b"blob %d\0" …)`, `createHash('sha1').update('blob ' + …)`, `printf 'blob %s\0' … | sha1sum`).
+- **Fires on:** hand-rolled object hashing, i.e. a SHA-1 computation (`sha1(`, `sha1.New`, `'sha1'`, `SHA1_Update`, …; not the bare name, as in `format.SHA1`) within 10 lines of a `"blob <len>\0"`, `"tree …"`, `"commit …"`, `"tag …"` or `"%s %d\0"` header (`hashlib.sha1(b"blob %d\0" …)`, `createHash('sha1').update('blob ' + …)`, `printf 'blob %s\0' … | sha1sum`).
 - **Fix:** `git hash-object [-t type] --stdin` (respects the repo's format), or support both algorithms.
+- **Premise:** SHA-1 over the header and content is not what `git hash-object` prints on git-next.
 
 ---
 
@@ -315,10 +336,14 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 - **Fix:** `git --git-dir=X <cmd>` or `GIT_DIR=X git <cmd>` (all versions). For trusted repos only: `git -c safe.bareRepository=all -C X <cmd>` (portable: the key is ignored before 2.38, where behaviour is already permissive).
 - **Premise:** `git -C bare.git rev-parse` fails on git-next, and `--git-dir` succeeds.
 
-### G3602 `embedded-bare-repo` (v0.2)
+### G3602 `embedded-bare-repo` (v0.2, notes by default)
 
-- **Fires on:** a directory in the scanned tree that looks like a bare repo (`HEAD` + `objects/` + `refs/`, not named `.git`).
-- **Fix:** create fixtures at test time (`git init --bare "$tmp/x.git"`) or always address them with `--git-dir`.
+- **Fires on:** a directory in the scanned tree that looks like a bare repo (a valid `HEAD` + `objects/` + `refs/`, not named `.git`). The finding is at its `HEAD`. With `--files-from`, only when that file is listed.
+- **Default:** a note, because the rule sees the repository and not how it is used. `G3602 = "on"` makes it a warning.
+- **Low confidence** when its `config` says `bare = false`: the Git directory of a normal repository under another name (`.gitted`), which tests rename to `.git` before use.
+- **Ignoring:** only with an `[[ignore]]` entry; `HEAD` holds no comments.
+- **Fix:** always address it with `--git-dir`; or create fixtures at test time (`git init --bare "$tmp/x.git"`), and still use `--git-dir`.
+- **Premise:** `git -C tests/x.git log` fails on git-next; `--git-dir` and `git clone` work.
 
 ---
 
@@ -352,10 +377,11 @@ Literal rules apply to string and regex literals in code, to arguments of `grep`
 
 ## G38xx — Ecosystem advisories (data-driven, off by default)
 
-### G3801 `actions-checkout-default-hash` (v0.2)
+### G3801 `actions-checkout-default-hash` (v0.2, off)
 
-- **Fires on:** a workflow using `actions/checkout` at a version not known to pin the object format for SHA-1 repos. Table `known_fixed: []`; `verified_on: 2026-12-08`.
-- **Why:** as of v7.0.1, checkout passes `--object-format=sha256` only for SHA-256 repos (source ✅). Under Git 3.0 defaults, SHA-1 repos are initialised as SHA-256 and the fetch fails (inferred from probe #5; confirm on git-next).
+- **Fires on:** a workflow or composite action using `actions/checkout` at a version not known to pin the object format for SHA-1 repos. One finding per file. Table `KNOWN_FIXED`: empty; verified on 2026-12-08.
+- **Silent** when an earlier step of the job sets the format, or `env:` has `GIT_DEFAULT_HASH: sha1`.
+- **Why:** as of v7.0.1, checkout passes `--object-format=sha256` only for SHA-256 repos (source ✅). Under Git 3.0 defaults, SHA-1 repos are initialised as SHA-256 and the fetch fails (seen with the real action on git-next, [draft issue](upstream/actions-checkout-issue.md)).
 - **Mitigation** until a fixed release exists: a step **before** `actions/checkout` that runs `git config --global init.defaultObjectFormat sha1`. Git ≥ 2.47 reads the key; older Git defaults to SHA-1 anyway. On self-hosted runners, set it once for the runner user. When a fixed release ships, the rule recommends upgrading.
 
 ---

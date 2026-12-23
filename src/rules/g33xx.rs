@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use super::{
-    ALL_GIT, At, Confidence, Example, FactRule, FixTemplate, Hit, Out, Premise, PremiseStatus,
-    RuleMeta, Severity, UnitCtx, change,
+    ALL_GIT, At, Confidence, DefaultState, Example, FactRule, FixTemplate, Hit, Out, Premise,
+    PremiseStatus, RuleMeta, Severity, UnitCtx, change,
     seq::{self, local_path},
 };
 use crate::analyze::{Cwd, Event, EventAt, GitCall, Word};
@@ -335,6 +335,7 @@ pub(super) static G3301: FactRule = FactRule {
         status: PremiseStatus::Enforced,
         severity: Severity::Error,
         confidence: Confidence::High,
+        default: DefaultState::On,
         change: change::MAIN,
         explain: "The first branch of a new repository is `main`, so `master` does not exist after `git init` unless the script creates or pins it. Commands that name local `master` then fail.\n\n\
                   The rule follows the repositories a script or CI job creates. Destinations (`HEAD:master`), remote branches (`origin/master`) and cloned repositories are not reported. When it is unclear whether a command runs in the new repository, the confidence is medium.",

@@ -6,6 +6,7 @@ expression: page(m)
 
 Finds: removed option.
 
+- Default: on
 - Severity: error
 - Confidence: high
 - Status: enforced

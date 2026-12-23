@@ -89,7 +89,7 @@ struct Run<'a> {
     original_uri_base_ids: BTreeMap<&'static str, UriBase>,
     column_kind: &'static str,
     results: Vec<SResult<'a>>,
-    properties: RunProperties,
+    properties: RunProperties<'a>,
 }
 
 #[derive(Serialize)]
@@ -187,10 +187,11 @@ struct UriBase {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RunProperties {
+struct RunProperties<'a> {
     files_scanned: usize,
     partly_parsed: usize,
     rules_off: usize,
+    rules_off_by_default: &'a [String],
     below_confidence: usize,
     suppressed_config: usize,
     suppressed_inline: usize,
@@ -350,6 +351,7 @@ fn render_within(
                     files_scanned: report.files_scanned,
                     partly_parsed: report.partly_parsed,
                     rules_off: report.rules_off,
+                    rules_off_by_default: &report.off_by_default,
                     below_confidence: report.below_confidence,
                     suppressed_config: report.suppressed.config,
                     suppressed_inline: report.suppressed.inline,
@@ -478,7 +480,7 @@ fn driver<'a>(rules: &[&'a dyn Rule], policy: &Policy) -> Driver<'a> {
         rules: rules
             .iter()
             .map(|r| r.meta())
-            .filter(|m| !policy.is_off(m.code))
+            .filter(|m| !policy.is_off(m))
             .map(|m| rule(m, policy))
             .collect(),
         properties: DriverProperties {
@@ -489,7 +491,7 @@ fn driver<'a>(rules: &[&'a dyn Rule], policy: &Policy) -> Driver<'a> {
 }
 
 fn rule<'a>(m: &'a RuleMeta, policy: &Policy) -> SRule<'a> {
-    let level = policy.severity(m.code, m.severity);
+    let level = policy.severity(m, None);
     SRule {
         id: m.code,
         name: m.slug,
@@ -530,6 +532,9 @@ fn help_text(m: &RuleMeta) -> String {
     );
     for f in m.fixes {
         let _ = writeln!(out, "- {}: {}", f.works_on(), f.text);
+    }
+    if m.reads_tree() {
+        return out;
     }
     let _ = write!(
         out,

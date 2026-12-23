@@ -6,6 +6,7 @@ expression: page(m)
 
 Finds: Git built from source without a Rust toolchain.
 
+- Default: on
 - Severity: error
 - Confidence: medium
 - Status: broken since 2.55

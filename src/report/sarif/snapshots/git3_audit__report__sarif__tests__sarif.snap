@@ -48,7 +48,14 @@ expression: "serde_json::to_string_pretty(&v).unwrap()"
         "droppedResults": 0,
         "filesScanned": 5,
         "partlyParsed": 1,
-        "rulesOff": 1,
+        "rulesOff": 6,
+        "rulesOffByDefault": [
+          "G3204",
+          "G3205",
+          "G3206",
+          "G3207",
+          "G3801"
+        ],
         "suppressedBaseline": 0,
         "suppressedConfig": 1,
         "suppressedInline": 1
@@ -162,7 +169,7 @@ expression: "serde_json::to_string_pretty(&v).unwrap()"
             }
           ],
           "ruleId": "G3701",
-          "ruleIndex": 17
+          "ruleIndex": 18
         },
         {
           "level": "error",

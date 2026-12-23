@@ -31,7 +31,7 @@
       "additionalProperties": false,
       "required": [
         "findings", "by_severity", "suppressed", "baseline", "unused_ignores", "denied_ignores",
-        "below_confidence", "rules_run", "rules_off", "files_scanned", "partly_parsed",
+        "below_confidence", "rules_run", "rules_off", "rules_off_by_default", "rules_note_by_default", "files_scanned", "partly_parsed",
         "by_kind", "skipped", "no_git_reference", "lossy_utf8", "git_calls", "git_calls_degraded", "git_calls_dynamic"
       ],
       "properties": {
@@ -70,7 +70,9 @@
         "denied_ignores": { "type": "integer", "description": "ignores rejected by --deny-blanket-ignores; any makes scan exit 1" },
         "below_confidence": { "type": "integer" },
         "rules_run": { "type": "integer" },
-        "rules_off": { "type": "integer", "description": "turned off in the config" },
+        "rules_off": { "type": "integer", "description": "off in the config or by default" },
+        "rules_off_by_default": { "type": "array", "items": { "type": "string" }, "description": "codes of rules that are off until the config turns them on" },
+        "rules_note_by_default": { "type": "array", "items": { "type": "string" }, "description": "codes of rules that ran and report only notes until the config turns them on" },
         "files_scanned": { "type": "integer" },
         "partly_parsed": { "type": "integer", "description": "scanned files the parser could not read completely; see diagnostics" },
         "by_kind": { "type": "object", "additionalProperties": { "type": "integer" } },

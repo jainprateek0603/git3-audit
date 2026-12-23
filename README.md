@@ -2,7 +2,7 @@
 
 Find the assumptions in your scripts, CI, hooks and Dockerfiles that Git 3.0 breaks (SHA-256, reftable, `main`, `safe.bareRepository`, removed commands), with fixes that work on the Git versions you support.
 
-**Status: pre-alpha.** No release yet; all 20 rules planned for v0.1 work.
+**Status: pre-alpha.** No release yet; all 20 rules planned for v0.1 and the 6 added for v0.2 work.
 
 ## Install
 
@@ -86,6 +86,19 @@ One path per line, or separated by NUL. Paths are relative to the scanned folder
 ### Check the ignores
 
 `--report-unused-ignores` warns about ignore comments and `[[ignore]]` entries in `.git3-audit.toml` that match no finding. It does not change the exit code. `--deny-blanket-ignores` exits 1 when an ignore comment names no rule, whatever `--fail-on` says.
+
+### Rules that are off by default
+
+`git3-audit rules` shows a default for each rule. Five rules are off: they guess from names such as `commit_sha` (G3204 to G3207) or are advice only (G3801). G3602 reports notes, which never fail the scan. Turn rules on, off or to another level in `.git3-audit.toml` at the root of the scanned folder:
+
+```toml
+[rules]
+G3204 = "on"                      # at its own level (warning)
+G3602 = { severity = "warning" }  # also turns a rule on
+G3501 = "off"
+```
+
+The end of the report names the rules that did not run. An ignore for a rule that did not run is not reported as unused.
 
 All rules: [docs/rules](docs/rules/README.md).
 

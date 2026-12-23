@@ -86,7 +86,7 @@ pub(crate) fn finish(
             code: meta.code,
             slug: meta.slug,
             title: meta.title,
-            severity: policy.severity(meta.code, hit.severity.unwrap_or(meta.severity)),
+            severity: policy.severity(meta, hit.severity),
             confidence: meta.confidence.lower(minus),
             status: meta.status,
             path: rel.to_string(),
