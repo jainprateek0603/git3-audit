@@ -1,0 +1,185 @@
+name: Action
+
+# Self-test of action.yml and .pre-commit-hooks.yaml with a binary built from
+# the checkout. The download of a real release runs only in the job `released`,
+# started by hand, because it needs a published release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      released:
+        description: Also download and verify the released version (needs a release of the version in Cargo.toml)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  self-test:
+    name: self-test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo build --locked
+      - id: bin
+        env:
+          EXT: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: echo "path=target/debug/git3-audit$EXT" >>"$GITHUB_OUTPUT"
+
+      # Downloads from a local fixture, including the ones that must fail.
+      - name: scripts
+        env:
+          BINARY: ${{ steps.bin.outputs.path }}
+          REAL_GH_TOKEN: ${{ github.token }}
+        run: bash action/test.sh "$BINARY"
+
+      - name: fixture with one error
+        run: |
+          mkdir -p "$RUNNER_TEMP/bad" "$RUNNER_TEMP/good"
+          printf '#!/bin/sh\ncat .git/HEAD\n' >"$RUNNER_TEMP/bad/deploy.sh"
+          printf '#!/bin/sh\necho hello\n' >"$RUNNER_TEMP/good/deploy.sh"
+
+      - name: the action passes without findings
+        id: good
+        uses: ./
+        with:
+          binary: ${{ steps.bin.outputs.path }}
+          path: ${{ runner.temp }}/good
+      - name: the action reports findings without failing
+        id: report
+        uses: ./
+        with:
+          binary: ${{ steps.bin.outputs.path }}
+          path: ${{ runner.temp }}/bad
+          fail-on: never
+      - name: the action fails on findings
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          binary: ${{ steps.bin.outputs.path }}
+          path: ${{ runner.temp }}/bad
+      # Exists on no release page: the download must fail and stop the action.
+      - name: the action fails without a release
+        id: norelease
+        continue-on-error: true
+        uses: ./
+        with:
+          version: 0.0.0
+          path: ${{ runner.temp }}/good
+      - name: check the results
+        env:
+          GOOD: ${{ steps.good.outputs.exit-code }}
+          SARIF: ${{ steps.report.outputs.sarif-file }}
+          BAD: ${{ steps.bad.outcome }}
+          NORELEASE: ${{ steps.norelease.outcome }}
+          NORELEASE_CODE: ${{ steps.norelease.outputs.exit-code }}
+        run: |
+          echo "good: $GOOD, bad: $BAD, no release: $NORELEASE/$NORELEASE_CODE"
+          [ "$GOOD" = 0 ]
+          grep -q '"ruleId": "G3103"' "$SARIF"
+          [ "$BAD" = failure ]
+          [ "$NORELEASE" = failure ]
+          [ -z "$NORELEASE_CODE" ]
+
+  # This repository with its own config: also tests the upload. In a pull
+  # request, config-from-base runs instead; a pull request from a fork has no
+  # permission to upload.
+  this-repository:
+    name: this repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo build --locked
+      - uses: ./
+        with:
+          binary: target/debug/git3-audit
+          report-unused-ignores: true
+          sarif: ${{ github.event_name != 'pull_request' }}
+      - name: with the config of the base commit
+        if: github.event_name == 'pull_request'
+        uses: ./
+        with:
+          binary: target/debug/git3-audit
+          config-from-base: true
+          # The base may lack an ignore that this pull request adds.
+          fail-on: never
+
+  pre-commit:
+    name: pre-commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pre-commit==4.6.2
+      - name: passes on a clean repository, fails on one with an error
+        env:
+          HOOKS: ${{ github.workspace }}
+        run: |
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          git init -q -b main "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          printf '#!/bin/sh\necho hello\n' >deploy.sh
+          git add .
+          pre-commit try-repo "$HOOKS" git3-audit --all-files --verbose
+          printf '#!/bin/sh\ncat .git/HEAD\n' >deploy.sh
+          git add .
+          if pre-commit try-repo "$HOOKS" git3-audit --all-files >out.txt; then
+            cat out.txt
+            exit 1
+          fi
+          cat out.txt
+          grep -q G3103 out.txt
+
+  # UNTESTED until v0.1.0 is published. Run it by hand after each release.
+  released:
+    name: released (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch' && inputs.released
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./

@@ -1,0 +1,28 @@
+# Both hooks scan the whole repository instead of the changed files
+# (pass_filenames: false):
+# - a change can break a file that did not change, for example through a
+#   sourced script, and the hook must agree with CI;
+# - pre-commit puts file names after all arguments, where a file called
+#   `--no-config` would be read as an option, and splits long lists over
+#   several runs;
+# - a scan is fast (14,000 files in 0.7 s).
+# To accept what is there today, use a baseline:
+#   args: [--baseline, .git3-audit-baseline.json]
+
+- id: git3-audit
+  name: git3-audit
+  description: Find what Git 3.0 breaks in scripts, CI, hooks and Dockerfiles (builds from source)
+  entry: git3-audit scan
+  language: rust
+  types: [text]
+  pass_filenames: false
+  require_serial: true
+
+- id: git3-audit-system
+  name: git3-audit
+  description: The same with the git3-audit that is already installed
+  entry: git3-audit scan
+  language: system
+  types: [text]
+  pass_filenames: false
+  require_serial: true

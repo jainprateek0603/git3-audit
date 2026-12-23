@@ -67,6 +67,7 @@ git3-audit/
 ├─ docker/git-next/           # Dockerfile: upstream tag + WITH_BREAKING_CHANGES=YesPlease
 ├─ xtask/                     # docs-gen · premise · drift · corpus · schema-export
 ├─ action.yml                 # composite GitHub Action (v0.2)
+├─ action/                    # its scripts and their test
 └─ .pre-commit-hooks.yaml
 ```
 
@@ -501,9 +502,10 @@ sequenceDiagram
   participant R as GitHub Releases
   participant S as git3-audit
   participant C as codeql-action/upload-sarif@v4 (pinned SHA)
-  W->>A: uses: owner/git3-audit@v1 (inputs: args, fail-on, sarif, baseline)
-  A->>R: download binary for RUNNER_OS/ARCH + .sha256
-  A->>A: verify sha256 + gh attestation verify --repo owner/git3-audit
+  W->>A: uses: owner/git3-audit@v1 (inputs: path, fail-on, sarif, baseline, …)
+  A->>R: download archive for RUNNER_OS/ARCH + .sha256
+  A->>A: verify sha256 + gh attestation verify (repo, workflow, tag)
+  A->>A: unpack, check --version
   A->>S: scan … --report github --report sarif=$RUNNER_TEMP/g3.sarif
   S-->>A: exit code (held until upload finishes)
   opt sarif: true (needs security-events: write; public repo or Code Security licence)
@@ -516,14 +518,24 @@ sequenceDiagram
   - minimal permissions documented (`contents: read`, plus `security-events: write` only if SARIF);
   - internal actions pinned by SHA;
   - `simulate` refused under `pull_request_target` (T10);
-  - inputs are never interpolated into shell `${{ }}`; they are passed via `env:`.
+  - inputs are never interpolated into shell `${{ }}`; they are passed via `env:`;
+  - fail closed: no input skips the verification; without a verified binary there is no scan;
+  - the scan step gets no token.
+- **Action notes (2026-12-23):**
+  - The scripts are in `action/`, tested by `action/test.sh` (offline, `gh` is a stub) and [action.yml](../.github/workflows/action.yml).
+  - The checksum comes from the same place as the archive, so it finds only damage. The attestation is what proves the origin: `--repo`, `--signer-workflow` (`release.yml`), `--source-ref refs/tags/v<version>` (no older or other build under this version) and `--deny-self-hosted-runners`.
+  - The default version is the one in the action's own `Cargo.toml`: pinning the action by SHA pins the tool. `latest` would undo the pin. A commit between two releases that already has the next version finds no release and fails.
+  - Linux x64 uses the static musl build, which also runs in Alpine and old containers.
+  - There is no free-form `args` input: splitting it into words is a way in for injected options.
+  - `config-from-base` (T9) reads config and baseline of the base commit through the API, because a checkout often has one commit only. A missing file means no config (`--no-config`), never the one of the pull request.
+  - Findings do not fail the scan step; a last step does, after the SARIF upload. Exit codes 2 and 3 fail at once and upload nothing.
 - **Release pipeline:**
   - cargo-dist 0.34 targets: `x86_64/aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `x86_64/aarch64-apple-darwin`, `x86_64-pc-windows-msvc`;
   - shell and PowerShell installers, sha256 files;
   - **artifact attestations** (dist's built-in option, `actions/attest` v4, in the tag-only host job, so installers and checksums are covered too);
   - immutable releases; crates.io publish; `cargo binstall` metadata;
   - optional `ghcr.io/<owner>/git3-audit` (static musl, `FROM scratch`).
-- **pre-commit:** `.pre-commit-hooks.yaml` (`language: rust`, `entry: git3-audit scan`, `pass_filenames: true`).
+- **pre-commit:** `.pre-commit-hooks.yaml` (`language: rust`, `entry: git3-audit scan`, `pass_filenames: false`; `git3-audit-system` for an installed binary). The first design passed the file names. A whole scan is fast, agrees with CI and sees files that a change breaks indirectly; file names on the command line can be read as options (a file called `--no-config`), and pre-commit splits long lists over several runs.
 - **GitLab:** documented `include:` template producing a `codequality` artifact.
 
 ---

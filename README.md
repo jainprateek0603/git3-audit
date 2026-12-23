@@ -87,6 +87,75 @@ One path per line, or separated by NUL. Paths are relative to the scanned folder
 
 `--report-unused-ignores` warns about ignore comments and `[[ignore]]` entries in `.git3-audit.toml` that match no finding. It does not change the exit code. `--deny-blanket-ignores` exits 1 when an ignore comment names no rule, whatever `--fail-on` says.
 
+### GitHub Action
+
+> **Not released yet.** The action downloads a release, so it starts working with v0.1.0.
+
+```yaml
+name: git3-audit
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  git3-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jainprateek0603/git3-audit@v0.1.0 # better: the commit SHA of the release
+```
+
+It shows findings as annotations and in the step summary, and fails on errors. It runs on Linux, macOS and Windows runners (x64 and ARM64).
+
+Before the scan it checks the SHA-256 checksum of the download and, with `gh attestation verify`, that this repository's release workflow built it from the tag of that version. If one check fails, nothing is unpacked or run and the job fails. No input turns this off. Each version of the action downloads the git3-audit version it belongs to, so pinning the action by SHA pins the tool too. Self-hosted runners need `bash`, `curl` and a recent GitHub CLI (`gh`), and `xz` or `unzip`.
+
+| Input | Default | |
+|---|---|---|
+| `path` | `.` | folder to scan |
+| `fail-on` | `error` | `error`, `warning`, `note` or `never` |
+| `min-git`, `min-confidence` | from the config | as on the command line |
+| `config`, `baseline`, `files-from` | none | as on the command line, relative to the workspace |
+| `sarif` | `false` | upload to GitHub code scanning |
+| `sarif-category` | `git3-audit` | give each upload for one commit its own |
+| `config-from-base` | `false` | in a pull request or merge queue, read the config and the baseline from the base commit |
+| `inline-ignores` | `true` | `false` ignores the ignore comments |
+| `report-unused-ignores`, `deny-blanket-ignores` | `false` | see [Check the ignores](#check-the-ignores) |
+| `version` | that of the action | another release |
+| `binary` | none | run this binary; nothing is downloaded or verified |
+| `token` | `github.token` | for the attestation check and `config-from-base`; the scan does not get it |
+
+Outputs: `exit-code` (0 or 1), `sarif-file` (always written) and `binary`.
+
+**Permissions.** `contents: read` is enough. `sarif: true` also needs `security-events: write`, and a public repository or a GitHub Code Security licence. The token of a pull request from a fork is read-only, so skip the upload there:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+# …
+      - uses: jainprateek0603/git3-audit@v0.1.0
+        with:
+          sarif: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
+```
+
+**Changes you do not trust.** A pull request can hide its own findings with an ignore comment, or by changing the config or the baseline. `config-from-base: true` with `inline-ignores: false` prevents both. A config or baseline that the base commit does not have is then not used at all. The workflow file itself still comes from the pull request.
+
+### pre-commit
+
+> **Not released yet.** `rev` needs a tag, so this starts working with v0.1.0.
+
+```yaml
+repos:
+  - repo: https://github.com/jainprateek0603/git3-audit
+    rev: v0.1.0
+    hooks:
+      - id: git3-audit
+        # args: [--baseline, .git3-audit-baseline.json]
+```
+
+`git3-audit` builds the tool from source the first time (Rust 1.90 or later and a C compiler). `git3-audit-system` runs the `git3-audit` that is already on your `PATH`.
+
+The hook scans the whole repository, not only the changed files: a change can break a file that did not change, and the result is the same as in CI. Files that Git does not track are scanned too, unless they are ignored. Use a baseline to accept the findings you have today.
+
 ### Rules that are off by default
 
 `git3-audit rules` shows a default for each rule. Five rules are off: they guess from names such as `commit_sha` (G3204 to G3207) or are advice only (G3801). G3602 reports notes, which never fail the scan. Turn rules on, off or to another level in `.git3-audit.toml` at the root of the scanned folder:

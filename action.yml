@@ -1,0 +1,151 @@
+name: git3-audit
+description: Find the assumptions in your scripts, CI, hooks and Dockerfiles that Git 3.0 breaks
+author: Prateek Jain
+
+branding:
+  icon: git-merge
+  color: orange
+
+# Rules for this file:
+# - inputs reach the scripts through `env`, never as an expression in `run`;
+# - other actions are pinned by commit SHA;
+# - the steps before the scan fail closed: without a verified binary there is
+#   no scan and the step fails.
+# action/test.sh checks the first two.
+
+inputs:
+  path:
+    description: Folder to scan, relative to the workspace.
+    default: .
+  fail-on:
+    description: "Fail the step on findings at or above this severity: error, warning, note or never."
+    default: error
+  min-git:
+    description: Oldest Git version that the suggested fixes must work on. Empty means the config file or 2.25.
+    default: ""
+  min-confidence:
+    description: "Hide findings below this confidence: high, medium or low. Empty means the config file or medium."
+    default: ""
+  config:
+    description: Config file. Empty means .git3-audit.toml in the scanned folder, if there is one.
+    default: ""
+  baseline:
+    description: Baseline file written by `git3-audit baseline`. Known findings are hidden and do not fail the step.
+    default: ""
+  files-from:
+    description: File that lists the files to scan, one per line or separated by NUL. Empty means all files.
+    default: ""
+  config-from-base:
+    description: >-
+      In a pull request or merge queue, read the config and the baseline from the
+      base commit, so that a change cannot hide its own findings. Needs
+      `contents: read`. Use it together with `inline-ignores: false`.
+    default: "false"
+  inline-ignores:
+    description: Honour `git3-audit ignore` comments in the scanned files.
+    default: "true"
+  report-unused-ignores:
+    description: Warn about ignores that match no finding.
+    default: "false"
+  deny-blanket-ignores:
+    description: Fail on ignore comments that name no rule.
+    default: "false"
+  sarif:
+    description: >-
+      Upload the findings to GitHub code scanning. Needs `security-events: write`
+      and a public repository or a GitHub Code Security licence.
+    default: "false"
+  sarif-category:
+    description: Code scanning category. Give each upload for one commit its own.
+    default: git3-audit
+  version:
+    description: Release to download, such as 0.1.0. Empty means the version this copy of the action belongs to.
+    default: ""
+  binary:
+    description: >-
+      Path of a git3-audit binary to run instead of a downloaded release.
+      Nothing is downloaded or verified then.
+    default: ""
+  token:
+    description: Token for the attestation check and for `config-from-base`. The scan itself never sees it.
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: "Exit code of the scan: 0 (nothing at or above `fail-on`) or 1."
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: Path of the SARIF report. It is always written.
+    value: ${{ steps.scan.outputs.sarif-file }}
+  binary:
+    description: Path of the binary that ran.
+    value: ${{ steps.install.outputs.binary }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check inputs, download and verify git3-audit
+      id: install
+      shell: bash
+      env:
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_CONFIG_FROM_BASE: ${{ inputs.config-from-base }}
+        INPUT_INLINE_IGNORES: ${{ inputs.inline-ignores }}
+        INPUT_REPORT_UNUSED_IGNORES: ${{ inputs.report-unused-ignores }}
+        INPUT_DENY_BLANKET_IGNORES: ${{ inputs.deny-blanket-ignores }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        GH_TOKEN: ${{ inputs.token }}
+        # Only for action/test.sh. Empty here, so that a variable of the
+        # calling workflow cannot redirect the download.
+        GIT3_AUDIT_TEST_BASE_URL: ""
+      run: bash "$GITHUB_ACTION_PATH/action/install.sh"
+
+    - name: Read config and baseline from the base commit
+      id: base
+      if: inputs.config-from-base == 'true'
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/action/base-config.sh"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        BINARY: ${{ steps.install.outputs.binary }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_MIN_GIT: ${{ inputs.min-git }}
+        INPUT_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_FILES_FROM: ${{ inputs.files-from }}
+        INPUT_CONFIG_FROM_BASE: ${{ inputs.config-from-base }}
+        INPUT_INLINE_IGNORES: ${{ inputs.inline-ignores }}
+        INPUT_REPORT_UNUSED_IGNORES: ${{ inputs.report-unused-ignores }}
+        INPUT_DENY_BLANKET_IGNORES: ${{ inputs.deny-blanket-ignores }}
+        INPUT_SARIF_CATEGORY: ${{ inputs.sarif-category }}
+        BASE_FOUND: ${{ steps.base.outputs.found }}
+        BASE_CONFIG: ${{ steps.base.outputs.config }}
+        BASE_BASELINE: ${{ steps.base.outputs.baseline }}
+      run: bash "$GITHUB_ACTION_PATH/action/scan.sh"
+
+    # Before the result, so that code scanning also gets the report of a scan
+    # that fails the job.
+    - name: Upload SARIF
+      if: inputs.sarif == 'true'
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Result
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+      run: bash "$GITHUB_ACTION_PATH/action/result.sh"
