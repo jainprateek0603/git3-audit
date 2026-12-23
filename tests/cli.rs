@@ -46,15 +46,6 @@ fn scan_missing_path_is_usage_error() {
         .code(2);
 }
 
-#[test]
-fn unimplemented_subcommands_exit_2() {
-    git3_audit()
-        .args(["simulate", "--", "true"])
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("not implemented yet"));
-}
-
 const OFF: &str = "5 off by default (G3204, G3205, G3206, G3207, G3801)";
 
 #[test]
@@ -70,7 +61,7 @@ fn scan_reports_coverage() {
         .assert()
         .code(0)
         .stdout(
-            "0 findings\nrules: 21 run (only notes by default: G3602), 5 off by default (G3204, G3205, G3206, G3207, G3801)\nscanned 2 files (github-workflow 1, shell 1)\ngit calls: 1 (0 parse-degraded, 0 via a variable)\nno git reference: 1\nnot scanned: unclassified 1\n0 findings does not mean ready for Git 3.0: only known patterns in the files above are checked, so also run your tests with Git 3.0 defaults\n",
+            "0 findings\nrules: 21 run (only notes by default: G3602), 5 off by default (G3204, G3205, G3206, G3207, G3801)\nscanned 2 files (github-workflow 1, shell 1)\ngit calls: 1 (0 parse-degraded, 0 via a variable)\nno git reference: 1\nnot scanned: unclassified 1\n0 findings does not mean ready for Git 3.0: only known patterns in the files above are checked, so also run your tests with Git 3.0 defaults: git3-audit simulate -- <your test command>\n",
         );
 }
 

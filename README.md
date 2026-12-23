@@ -52,6 +52,7 @@ git3-audit scan --report github .  # in GitHub Actions: annotations and a step s
 git3-audit baseline                # accept the current findings, see below
 git3-audit rules                   # list all rules
 git3-audit explain G3701           # why it breaks, fixes, examples, how to ignore it
+git3-audit simulate -- make test   # run your tests with the defaults of Git 3.0, see below
 ```
 
 It reads shell scripts, PowerShell scripts, Makefiles, Dockerfiles, Git config files, GitHub Actions, GitLab CI and other CI YAML, and strings and Git calls in source code. In `.cmd` and `.bat` files only plain Git calls are found.
@@ -86,6 +87,36 @@ One path per line, or separated by NUL. Paths are relative to the scanned folder
 ### Check the ignores
 
 `--report-unused-ignores` warns about ignore comments and `[[ignore]]` entries in `.git3-audit.toml` that match no finding. It does not change the exit code. `--deny-blanket-ignores` exits 1 when an ignore comment names no rule, whatever `--fail-on` says.
+
+### Run your tests with Git 3.0 defaults
+
+The scan finds known patterns. `simulate` runs a command, such as your test suite, with the new defaults switched on in the Git you have:
+
+```sh
+git3-audit simulate -- make test
+git3-audit simulate --only sha256,reftable -- ./ci/test.sh   # or --without bare
+```
+
+| Name | Default of Git 3.0 | Exact with | Approximate with |
+|---|---|---|---|
+| `sha256` | new repositories use SHA-256 | Git 2.47 | Git 2.27 |
+| `reftable` | new repositories store refs as reftable | Git 2.47 | Git 2.45 |
+| `main` | the first branch is `main` | Git 2.32 | |
+| `bare` | bare repositories need `--git-dir` | Git 2.38 | |
+
+**It runs your command, so use it only for code you trust.** It does not change your Git config: the defaults are in a temporary file that ranks below every other setting. Flags, environment variables, `git -c` and your repository, global and system config still win, as they will with Git 3.0. If one of these settings hides a new default, the output names it. *Approximate* means set through an environment variable, which also overrides `git -c` and config files, so a script that is already fixed that way can still fail.
+
+Before the command starts, the tool checks each default in a scratch repository. If one did not take effect, it does not run the command. It prints what is simulated and what is not on stderr; stdout belongs to your command.
+
+Not simulated are the commands and files that Git 3.0 removes, such as `git whatchanged`. Git calls that do not get the environment are not simulated either: `env -i`, `sudo`, containers, WSL, `ssh`, or a test suite that sets `GIT_CONFIG_NOSYSTEM`. For the removals and for test suites that clear the environment but keep `PATH`, use a Git that is built with `WITH_BREAKING_CHANGES`, for example from [docker/git-next](docker/git-next/README.md):
+
+```sh
+git3-audit simulate --git /opt/git-next/bin/git -- make test
+```
+
+This puts that Git first on `PATH` and sets nothing else. A warning tells you when it does not have the 3.0 defaults.
+
+The exit status is that of your command (128 + number when a signal ended it). It is 125 when `simulate` itself fails, 126 when the command cannot be executed and 127 when it is not found. The command is not passed through a shell; for shell syntax use `-- sh -c '…'`. On Windows, commands such as `npm` that are `.cmd` files work; name the interpreter of a script (`-- bash test.sh`).
 
 ### GitHub Action
 

@@ -467,18 +467,26 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 | reftable | `init.defaultRefFormat=reftable` + `init.defaultRefStorageFormat=reftable` | 2.47 | `GIT_DEFAULT_REF_FORMAT=reftable` on 2.45–2.46; same caveat |
 
 - **Mechanism.** The tool writes a temp config file: the 3.0 defaults first, then `[include] path = <original system config>`. It points `GIT_CONFIG_SYSTEM` at that file (Git ≥ 2.32).
-  - The original path is the existing `GIT_CONFIG_SYSTEM`, or else the output of `GIT_EDITOR=echo git config --system --edit` (tested on Git for Windows).
+  - The original path is the existing `GIT_CONFIG_SYSTEM`, or else the output of `GIT_EDITOR=echo git config --system --edit` (tested on Git for Windows), or else `git var GIT_CONFIG_SYSTEM`. A relative path is made absolute; an empty one or `/dev/null` is not included.
+  - `git config --system` reads and writes the temp file during the run: writes do not reach the machine, and a read shows the original settings only with `--includes`.
   - Machine settings (credential helpers, `core.autocrlf`) keep working and still override the defaults, as they would over 3.0's compiled-in values.
   - System scope counts as protected config, so `safe.bareRepository` is honoured (tested).
 - **Precedence.** Flags, env vars, `-c`, repo and global config all still win, exactly as on a real 3.0 (tested on 2.55).
 - **Self-check.** Before running `CMD`, the tool creates a scratch repo under the built env. It asserts that each enabled aspect took effect: hash, ref format, branch name, bare refusal. Otherwise it refuses rather than silently simulating nothing. This replaces trust in the version string, which is unreliable for vendor builds.
-- **Lost by** `GIT_CONFIG_NOSYSTEM=1` (common in test harnesses) and by env scrubbing. If the parent env already sets `GIT_CONFIG_NOSYSTEM`, the tool warns and uses the env fallback. In both cases faithful mode (§8.3) is the answer.
+  - It runs twice. First without any user or machine setting: this proves the mechanism. Then in the environment of `CMD`: a default that is not in effect there must have a cause the tool can name (a variable, or a key in a config file), and the notice says so. Git for Windows, for example, can set `init.defaultBranch=master` in its system config.
+  - An unparseable version (`2.55.GIT`) counts as new; the self-check decides.
+- **Not available** on this Git (table above): the notice says "NOT simulated" with the reason. If `--only` names such an aspect, or none is left, the tool refuses. A default that is already compiled in is reported as such.
+- **Fallback variables.** The tool sets `GIT_DEFAULT_REF_FORMAT`, the old name: 2.98 still reads it, and a script that sets the new name wins over it. A variable the user has already set is a pin and stays.
+- **Lost by** `GIT_CONFIG_NOSYSTEM=1` (common in test harnesses) and by env scrubbing. If the parent env already sets `GIT_CONFIG_NOSYSTEM`, the tool warns and uses the env fallback, which exists for `sha256` and `reftable` only. In both cases faithful mode (§8.3) is the answer.
 - **`--print-env sh|pwsh|github`** prints the env for manual use. For `github` the file is written to `$RUNNER_TEMP` so later steps see it (`>> $GITHUB_ENV`).
 
 ### 8.2 Runner and compare
 
 - The child inherits stdio; the tool returns the child's exit status.
-- Tool errors use 125; "cannot execute" uses 126; "not found" uses 127 (the `env`/`timeout` convention).
+- Tool errors use 125, also for wrong options; "cannot execute" uses 126; "not found" uses 127 (the `env`/`timeout` convention). A command ended by a signal gives 128 + number.
+- **Signals.** The tool outlives Ctrl-C and removes its temp files after the child has ended. It passes SIGTERM and SIGHUP on to the child. Signals that were ignored at the start stay ignored (`nohup`; Linux only). Crates: `signal-hook` and `rustix` on Unix, `ctrlc` on Windows, because `unsafe` is forbidden here.
+- **Windows.** The tool looks the command up through `PATH` and `PATHEXT` (not in the current directory) and starts the file directly. The standard library quotes arguments for `.cmd` and `.bat` files and refuses what it cannot quote, so nothing is injected. A script without a program (`test.sh`) gives 126 and a hint. `bash.exe` and `wsl.exe` of Windows start WSL, which does not get the environment: warning.
+- All notices go to stderr, before the child starts; stdout belongs to the child.
 - `--compare` runs the command twice: today's defaults, then the 3.0 env. It reports "passes today, fails under 3.0". The user is responsible for the command being idempotent.
 
 ### 8.3 Faithful mode with git-next
@@ -488,6 +496,8 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
   - `docker/git-next/Dockerfile` builds an upstream tag with `make WITH_BREAKING_CHANGES=YesPlease` (Rust enabled; Debian trixie toolchain) into `/opt/git-next`.
   - It is published as `ghcr.io/<owner>/git-next:<tag>` plus a Linux x86_64 tarball.
   - `simulate --git /opt/git-next/bin/git` puts it first on `PATH` and injects nothing, because the 3.0 defaults are compiled in.
+  - The file must be named `git`. `GIT_EXEC_PATH` is removed: it belongs to the other Git. `--only` and `--without` do not apply.
+  - The tool checks the four defaults and one removal (`git whatchanged`) in a scratch repo, lists what it found and warns when something is missing; the command still runs.
 - **Coverage check (v0.3 stretch).** An optional `--shim-log` places a `git` shim first on `PATH`: the tool binary dispatching on `argv[0]`, a real executable so Windows `CreateProcess` finds it. It logs argv, cwd and exit status of every git call, then reports "N git invocations, M `git init` under 3.0 defaults, K failures".
 - **Licensing.** The git-next image is GPLv2. It is a separate artifact with its build recipe and upstream source reference (T14).
 
@@ -579,7 +589,7 @@ assert_eq "$("$GIT" -C r symbolic-ref --short HEAD)" "main"   # plumbing is righ
 | T5 crash | per-file `catch_unwind`; fuzzing |
 | T6/T7/T8 injection | `report/github.rs` escaping + stop-commands; `report/markdown.rs` escaping; `report/human.rs` control-char escaping (tests with hostile fixtures) |
 | T9 suppression abuse | `--no-inline-ignores`, `--config`, unused-ignore report; Action input `config-from-base` |
-| T10 simulate | docs + Action guard |
+| T10 simulate | docs (`--help`, README: trusted code only) + Action guard (with the Action input) |
 | T11 supply chain | `cargo-deny` (advisories, licences, sources: crates.io only), Dependabot, attestations, SHA-pinned actions, signed tags, minimal deps |
 | T12 corpus | safe tar extraction (reject abs, `..`, links, devices; byte and entry caps) in an isolated, secret-free job |
 | T13 privacy | no network in scan; no telemetry |

@@ -140,8 +140,10 @@ Effort is in focused person-days (pd). Assumes about full time. If part-time, ap
 ### M4 — Simulate → v0.3.0 · Jan 25 – Feb 5 · 7 pd
 
 - [ ] `simulate -- CMD`: env builder (3.0 defaults in a system-scope file via `GIT_CONFIG_SYSTEM` that includes the original system config; both name generations; env fallback marked approximate); self-check per aspect; `--only/--without`; `--compare` (baseline run vs 3.0 run); `--print-env sh|pwsh|github`.
-- [ ] Exit-code conventions 125/126/127.
+  - 2026-12-23: the core is done: env builder, self-check, `--only`/`--without` and the runner ([architecture §8](04-architecture.md)). The self-check also names settings that hide a default. Under `GIT_CONFIG_NOSYSTEM` only `sha256` and `reftable` have a fallback. The footer of `scan` names `simulate`. Tested on Windows (Git 2.55), Ubuntu in WSL (2.53) and in containers with 2.34, 2.47 and git-next 2.98.0-rc1. Open: `--compare`, `--print-env`; not run on macOS; Ctrl-C on Windows not tested.
+- [x] Exit-code conventions 125/126/127. Done 2026-12-23: also for wrong options (125), signals (128 + number) and 32-bit statuses on Windows.
 - [ ] Faithful mode: `--git <path>`; Action input `simulate:` using the git-next image or tarball.
+  - 2026-12-23: `--git` done and run with git-next 2.98.0-rc1; it warns when the Git lacks the 3.0 defaults or removals. Open: the Action input.
 - [ ] GitLab Code Quality reporter (check which GitLab tier displays it before advertising).
 
 ### M5 — Corpus and precision → v0.4.0 · Feb 8 – Mar 5 · 12 pd

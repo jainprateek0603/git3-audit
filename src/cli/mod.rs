@@ -1,5 +1,6 @@
 //! Command-line interface (clap derive): `scan`, `baseline`, `rules`, `explain`, `simulate`.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
@@ -7,6 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::config::FailOn;
 use crate::report::Sink;
 use crate::rules::Confidence;
+use crate::simulate::Aspect;
 use crate::version::GitVersion;
 
 /// Find the assumptions in your scripts, CI and hooks that Git 3.0 breaks.
@@ -35,12 +37,36 @@ pub enum Command {
     /// --min-confidence, are not in it. Run it again to drop fixed entries;
     /// that also accepts new findings, so read the counts it prints.
     Baseline(BaselineArgs),
-    /// Run a command under Git 3.0 defaults and compare.
-    Simulate {
-        /// Command to run, after `--`.
-        #[arg(last = true, required = true, value_name = "CMD")]
-        cmd: Vec<String>,
-    },
+    /// Run a command, such as your tests, with the defaults of Git 3.0.
+    ///
+    /// This runs the command, so use it only for code you trust. The settings
+    /// of your scripts and your Git config still win over the new defaults, as
+    /// they will with Git 3.0. Exits with the status of the command, 125 when
+    /// git3-audit itself fails, 126 when the command cannot be executed and 127
+    /// when it is not found.
+    Simulate(SimulateArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SimulateArgs {
+    /// Run with this Git first on PATH and set nothing: for a Git built with
+    /// WITH_BREAKING_CHANGES, which has the 3.0 defaults and also the removals.
+    #[arg(long, value_name = "BIN", conflicts_with_all = ["only", "without"])]
+    pub git: Option<PathBuf>,
+    /// Simulate only these changes, separated by commas.
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        conflicts_with = "without"
+    )]
+    pub only: Vec<Aspect>,
+    /// Simulate all changes except these.
+    #[arg(long, value_name = "LIST", value_delimiter = ',')]
+    pub without: Vec<Aspect>,
+    /// Command to run, after `--`. It is not passed through a shell.
+    #[arg(last = true, required = true, value_name = "CMD")]
+    pub cmd: Vec<OsString>,
 }
 
 /// What to scan and which findings count, the same for `scan` and `baseline`.
@@ -168,8 +194,19 @@ mod tests {
     fn simulate_takes_trailing_command() {
         let cli = Cli::try_parse_from(["git3-audit", "simulate", "--", "make", "test"]).unwrap();
         match cli.command {
-            Command::Simulate { cmd } => assert_eq!(cmd, ["make", "test"]),
+            Command::Simulate(a) => assert_eq!(a.cmd, ["make", "test"]),
             other => panic!("unexpected {other:?}"),
         }
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["git3-audit", "simulate"], args, &["--", "x"]].concat())
+        };
+        let Command::Simulate(a) = parse(&["--only", "sha256,bare"]).unwrap().command else {
+            panic!("not simulate")
+        };
+        assert_eq!(a.only, [Aspect::Sha256, Aspect::Bare]);
+        assert!(parse(&["--only", "main", "--without", "bare"]).is_err());
+        assert!(parse(&["--git", "g", "--only", "main"]).is_err());
+        assert!(parse(&["--only", "sha1"]).is_err());
+        assert!(Cli::try_parse_from(["git3-audit", "simulate", "make"]).is_err());
     }
 }

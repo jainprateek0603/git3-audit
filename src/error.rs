@@ -1,25 +1,40 @@
 //! Library error type and process exit statuses (arch §5.1, §7).
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 
-/// Process exit status of `scan` (arch §7).
+/// Process exit status (arch §7, and §8.2 for `simulate`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Exit {
     /// Nothing at or above `--fail-on`.
-    Clean = 0,
+    Clean,
     /// Findings at or above `--fail-on`.
-    Findings = 1,
+    Findings,
     /// Usage, config or strict-mode I/O error.
-    Usage = 2,
+    Usage,
     /// Internal error.
-    Internal = 3,
+    Internal,
+    /// `simulate`: the status of the command, or one of [`Exit::SIMULATE`],
+    /// [`Exit::CANNOT_EXECUTE`] and [`Exit::NOT_FOUND`].
+    Command(i32),
 }
 
-impl From<Exit> for ExitCode {
-    fn from(exit: Exit) -> Self {
-        ExitCode::from(exit as u8)
+impl Exit {
+    /// `simulate` itself failed (the convention of `env` and `timeout`).
+    pub const SIMULATE: Exit = Exit::Command(125);
+    /// The command exists but cannot be run.
+    pub const CANNOT_EXECUTE: Exit = Exit::Command(126);
+    /// There is no such command.
+    pub const NOT_FOUND: Exit = Exit::Command(127);
+
+    /// The number the operating system gets.
+    pub fn code(self) -> i32 {
+        match self {
+            Exit::Clean => 0,
+            Exit::Findings => 1,
+            Exit::Usage => 2,
+            Exit::Internal => 3,
+            Exit::Command(code) => code,
+        }
     }
 }
 
@@ -43,6 +58,9 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// `simulate` did not run the command.
+    #[error("simulate: {message}")]
+    Simulate { exit: Exit, message: String },
     /// A bug in git3-audit.
     #[error("internal error: {0}")]
     Internal(String),
@@ -53,6 +71,7 @@ impl Error {
     pub fn exit(&self) -> Exit {
         match self {
             Error::Usage(_) | Error::Io { .. } | Error::Write { .. } => Exit::Usage,
+            Error::Simulate { exit, .. } => *exit,
             Error::Internal(_) => Exit::Internal,
         }
     }

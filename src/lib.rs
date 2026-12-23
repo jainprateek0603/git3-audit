@@ -1,7 +1,7 @@
 //! `git3-audit` library: static scan for assumptions that Git 3.0 breaks.
 //!
 //! The library API is unstable until 1.0. The static scan never executes git
-//! or any code from the scanned repository.
+//! or any code from the scanned repository. Only [`simulate`] runs programs.
 
 pub mod analyze;
 pub mod classify;
@@ -35,7 +35,7 @@ pub fn run(cli: Cli) -> Result<Exit, Error> {
         Command::Rules => print_stdout(&rules::doc::list(rules::RULES)),
         Command::Explain { id } => explain(&id),
         Command::Baseline(args) => run_baseline(args),
-        Command::Simulate { .. } => not_implemented("simulate"),
+        Command::Simulate(args) => simulate::run(&args),
     }
 }
 
@@ -245,9 +245,4 @@ fn print_stdout(text: &str) -> Result<Exit, Error> {
             source,
         })?;
     Ok(Exit::Clean)
-}
-
-fn not_implemented(what: &str) -> Result<Exit, Error> {
-    eprintln!("git3-audit: `{what}` is not implemented yet");
-    Ok(Exit::Usage)
 }

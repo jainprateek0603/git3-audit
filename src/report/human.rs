@@ -233,7 +233,7 @@ pub fn footer(report: &ScanReport) -> String {
     if n == 0 {
         // V20: a clean static scan must not read as "ready".
         out.push_str(
-            "0 findings does not mean ready for Git 3.0: only known patterns in the files above are checked, so also run your tests with Git 3.0 defaults\n",
+            "0 findings does not mean ready for Git 3.0: only known patterns in the files above are checked, so also run your tests with Git 3.0 defaults: git3-audit simulate -- <your test command>\n",
         );
     }
     out

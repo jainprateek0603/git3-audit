@@ -73,6 +73,7 @@ Unknown config keys are ignored by every Git version. So `git -c init.defaultObj
 
 **Precedence** (tested on 2.55) ✅: command-line flags > env (`GIT_DEFAULT_HASH`, `GIT_DEFAULT_REF_FORMAT`) > `-c` > `GIT_CONFIG_COUNT` > repo > global > system config > compiled-in default.
 
+- "Repo" means the config of the repository a command works in. `git init` does not read the config of a repository around the new one (tested on 2.55, 2026-12-23), so a pin there has no effect on it.
 - An exported `GIT_DEFAULT_HASH` beats a `-c` pin; only `--object-format` beats the env.
 - So env vars or `GIT_CONFIG_COUNT` cannot emulate a 3.0 default faithfully: they override the script's own pins.
 - A **system-scope** file (`GIT_CONFIG_SYSTEM`, Git ≥ 2.32 ✅) sits just above the compiled-in default. It applies 3.0 defaults while every user pin still wins (tested, including `safe.bareRepository`).
