@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use super::env::{EnvChange, Environments, Plan, isolated};
+use super::resolve::{self, Lookup};
 use super::{Aspect, fail, parse_version};
 use crate::version::GitVersion;
 use crate::{Error, report::text};
@@ -38,6 +39,8 @@ pub struct Checked {
     pub effects: Vec<(Aspect, Effect)>,
     /// Not simulated, but the 3.0 default is compiled into this Git.
     pub native: Vec<Aspect>,
+    /// What the command will see.
+    pub seen: Observed,
 }
 
 /// Result of the check of `--git`.
@@ -46,6 +49,8 @@ pub struct Faithful {
     pub effects: Vec<(Aspect, Effect)>,
     /// Commands removed by Git 3.0 are gone.
     pub removals: bool,
+    /// What the command will see.
+    pub seen: Observed,
 }
 
 /// Variables that would point the check at the repository of the caller.
@@ -60,6 +65,15 @@ const REPO_VARS: [&str; 7] = [
 ];
 
 impl Git {
+    /// The Git that a command finds now.
+    pub fn on_path() -> Result<Option<Git>, Error> {
+        let path = std::env::var_os("PATH");
+        match resolve::on_path(OsStr::new("git"), path.as_deref()) {
+            Lookup::Found(bin) => Git::open(bin).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub fn open(bin: PathBuf) -> Result<Git, Error> {
         let mut git = Git {
             bin,
@@ -120,7 +134,11 @@ impl Git {
     /// Check that every simulated default takes effect, first alone, then
     /// together with the settings of the user and the machine.
     pub fn check(&self, plan: &Plan, env: &Environments, scratch: &Path) -> Result<Checked, Error> {
-        let alone = self.observe(&env.isolated, &scratch.join("alone"))?;
+        let (alone, seen) = both(
+            || self.observe(&env.isolated, &scratch.join("alone")),
+            || self.settings(&env.actual, scratch, "actual"),
+        );
+        let alone = alone?;
         for aspect in plan.simulated() {
             let got = alone.value(aspect);
             if got != aspect.value() {
@@ -132,9 +150,11 @@ impl Git {
             .filter(|a| plan.simulated().all(|b| b != *a))
             .filter(|a| alone.value(*a) == a.value())
             .collect();
+        let seen = seen?;
         Ok(Checked {
-            effects: self.pins(plan.simulated(), &env.actual, scratch)?,
+            effects: self.pins(plan.simulated(), &env.actual, &seen, scratch)?,
             native,
+            seen,
         })
     }
 
@@ -148,18 +168,22 @@ impl Git {
         ))
     }
 
-    /// What the command will see. A difference must have a cause we can name.
+    /// The defaults a program gets in `env`, whatever repository we are in.
+    /// `name` is a new directory in `scratch`.
+    pub fn settings(&self, env: &EnvChange, scratch: &Path, name: &str) -> Result<Observed, Error> {
+        self.observe(&outside(env), &scratch.join(name))
+    }
+
+    /// Compare `seen` with the 3.0 defaults. A difference must have a cause we
+    /// can name.
     fn pins(
         &self,
         aspects: impl Iterator<Item = Aspect>,
         env: &EnvChange,
+        seen: &Observed,
         scratch: &Path,
     ) -> Result<Vec<(Aspect, Effect)>, Error> {
-        let mut env = env.clone();
-        for var in REPO_VARS {
-            env.remove(var);
-        }
-        let seen = self.observe(&env, &scratch.join("actual"))?;
+        let env = outside(env);
         aspects
             .map(|aspect| {
                 let got = seen.value(aspect);
@@ -217,24 +241,42 @@ impl Git {
     pub fn check_faithful(&self, env: &EnvChange, scratch: &Path) -> Result<Faithful, Error> {
         let mut alone = isolated(scratch)?;
         alone.remove("GIT_EXEC_PATH");
-        let seen = self.observe(&alone, &scratch.join("alone"))?;
+        let ((found, seen), removals) = both(
+            || {
+                both(
+                    || self.observe(&alone, &scratch.join("alone")),
+                    || self.settings(env, scratch, "actual"),
+                )
+            },
+            || self.lacks_removed_commands(&alone),
+        );
+        let (found, seen, removals) = (found?, seen?, removals?);
         let mut effects = self.pins(
             Aspect::ALL
                 .into_iter()
-                .filter(|a| seen.value(*a) == a.value()),
+                .filter(|a| found.value(*a) == a.value()),
             env,
+            &seen,
             scratch,
         )?;
         for (i, aspect) in Aspect::ALL.into_iter().enumerate() {
-            let got = seen.value(aspect);
+            let got = found.value(aspect);
             if got != aspect.value() {
                 effects.insert(i, (aspect, Effect::Missing(got.to_string())));
             }
         }
+        Ok(Faithful {
+            effects,
+            removals,
+            seen,
+        })
+    }
+
+    /// Whether commands removed by Git 3.0 are gone.
+    pub fn lacks_removed_commands(&self, env: &EnvChange) -> Result<bool, Error> {
         // A Git that has the command prints its usage.
-        let out = self.run(&alone, &["whatchanged", "-h"])?;
-        let removals = String::from_utf8_lossy(&out.stderr).contains("is not a git command");
-        Ok(Faithful { effects, removals })
+        let out = self.run(env, &["whatchanged", "-h"])?;
+        Ok(String::from_utf8_lossy(&out.stderr).contains("is not a git command"))
     }
 
     /// Create a repository and a bare one in `dir` without any option that
@@ -242,48 +284,61 @@ impl Git {
     fn observe(&self, env: &EnvChange, dir: &Path) -> Result<Observed, Error> {
         std::fs::create_dir(dir)
             .map_err(|e| fail(format!("cannot create {}: {e}", dir.display())))?;
-        let (repo, bare) = (dir.join("repo"), dir.join("bare.git"));
-        let words = |args: &[&str], path: &Path| -> Vec<OsString> {
-            let mut v: Vec<OsString> = args.iter().map(Into::into).collect();
-            v.push(path.into());
-            v
-        };
-        for args in [
-            words(&["init", "-q", "--template="], &repo),
-            words(&["init", "-q", "--template=", "--bare"], &bare),
-        ] {
-            let out = self.run(env, &args)?;
-            if !out.status.success() {
-                return Err(fail(format!(
-                    "the check failed: `git init` in a scratch directory says: {}. The command was not run",
-                    first_line(&out.stderr)
-                )));
-            }
+        let (repo, bare) = both(
+            || self.observe_repo(env, &dir.join("repo")),
+            || self.observe_bare(env, &dir.join("bare.git")),
+        );
+        let [hash, refs, branch] = repo?;
+        Ok(Observed([hash, refs, branch, bare?]))
+    }
+
+    fn init(&self, env: &EnvChange, args: &[&str], path: &Path) -> Result<(), Error> {
+        let args = words(&[&["init", "-q", "--template="], args].concat(), path, &[]);
+        let out = self.run(env, &args)?;
+        if out.status.success() {
+            return Ok(());
         }
+        Err(fail(format!(
+            "the check failed: `git init` in a scratch directory says: {}. The command was not run",
+            first_line(&out.stderr)
+        )))
+    }
+
+    /// Object format, ref format and first branch of a new repository.
+    fn observe_repo(&self, env: &EnvChange, repo: &Path) -> Result<[String; 3], Error> {
+        self.init(env, &[], repo)?;
         let ask = |args: &[&str]| -> Result<Vec<String>, Error> {
-            let mut all = words(&["-C"], &repo);
-            all.extend(args.iter().map(Into::into));
-            let out = self.run(env, &all)?;
+            let out = self.run(env, &words(&["-C"], repo, args))?;
             let lines = String::from_utf8_lossy(&out.stdout);
             Ok(lines.lines().map(|l| l.trim_end().to_string()).collect())
         };
         // One line each; `rev-parse` repeats an option it does not know.
-        let formats = ask(&["rev-parse", "--show-object-format", "--show-ref-format"])?;
+        let (formats, branch) = both(
+            || ask(&["rev-parse", "--show-object-format", "--show-ref-format"]),
+            || ask(&["symbolic-ref", "--short", "HEAD"]),
+        );
+        let formats = formats?;
         let format = |i: usize, old: &str| match formats.get(i) {
             Some(v) if !v.starts_with("--") => v.clone(),
             _ => old.to_string(),
         };
-        let branch = ask(&["symbolic-ref", "--short", "HEAD"])?;
+        Ok([
+            format(0, "sha1"),
+            format(1, "files"),
+            branch?.first().cloned().unwrap_or_default(),
+        ])
+    }
 
-        let mut implicit = words(&["-C"], &bare);
-        implicit.extend(["rev-parse", "--git-dir"].map(Into::into));
-        let out = self.run(env, &implicit)?;
+    /// `safe.bareRepository`, as it works in a new bare repository.
+    fn observe_bare(&self, env: &EnvChange, bare: &Path) -> Result<String, Error> {
+        self.init(env, &["--bare"], bare)?;
+        let out = self.run(env, &words(&["-C"], bare, &["rev-parse", "--git-dir"]))?;
         let refused = !out.status.success()
             && String::from_utf8_lossy(&out.stderr).contains("safe.bareRepository");
         // Refused only because Git had to find the repository by itself.
         let readable = if refused {
             let mut git_dir = OsString::from("--git-dir=");
-            git_dir.push(&bare);
+            git_dir.push(bare);
             self.run(env, &[git_dir, "rev-parse".into(), "--git-dir".into()])?
                 .status
                 .success()
@@ -296,19 +351,48 @@ impl Git {
                 first_line(&out.stderr)
             )));
         }
-        Ok(Observed([
-            format(0, "sha1"),
-            format(1, "files"),
-            branch.first().cloned().unwrap_or_default(),
-            if refused { "explicit" } else { "all" }.into(),
-        ]))
+        Ok(if refused { "explicit" } else { "all" }.into())
     }
 }
 
+fn words(before: &[&str], path: &Path, after: &[&str]) -> Vec<OsString> {
+    let mut all: Vec<OsString> = before.iter().map(Into::into).collect();
+    all.push(path.into());
+    all.extend(after.iter().map(OsString::from));
+    all
+}
+
+/// Two checks at the same time: starting Git is slow on Windows.
+fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|s| {
+        let a = s.spawn(a);
+        let b = b();
+        let a = a.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        (a, b)
+    })
+}
+
+/// `env` without the variables that name a repository.
+fn outside(env: &EnvChange) -> EnvChange {
+    let mut env = env.clone();
+    for var in REPO_VARS {
+        env.remove(var);
+    }
+    env
+}
+
 /// Values in the order of [`Aspect::ALL`].
-struct Observed([String; 4]);
+#[derive(Debug, PartialEq, Eq)]
+pub struct Observed([String; 4]);
 
 impl Observed {
+    pub fn describe(&self) -> String {
+        let [hash, refs, branch, bare] = &self.0;
+        text::one_line(&format!(
+            "object format {hash}, ref format {refs}, first branch {branch}, safe.bareRepository {bare}"
+        ))
+    }
+
     fn value(&self, aspect: Aspect) -> &str {
         &self.0[aspect as usize]
     }

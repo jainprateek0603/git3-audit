@@ -31,6 +31,13 @@ impl EnvChange {
         }
     }
 
+    /// The variables it sets.
+    pub fn sets(&self) -> impl Iterator<Item = (&str, &OsStr)> {
+        self.0
+            .iter()
+            .filter_map(|(n, v)| Some((n.as_str(), v.as_deref()?)))
+    }
+
     /// The value the child sees.
     pub fn get(&self, name: &str) -> Option<OsString> {
         match self.0.iter().rev().find(|(n, _)| n == name) {
@@ -156,6 +163,8 @@ pub struct Environments {
 
 const SYSTEM: &str = "GIT_CONFIG_SYSTEM";
 pub const NOSYSTEM: &str = "GIT_CONFIG_NOSYSTEM";
+/// First line of the config files.
+const HEADER: &[u8] = b"# Defaults of Git 3.0, written by `git3-audit simulate`.";
 
 impl Plan {
     pub fn new(wanted: &[Aspect], git: GitVersion, nosystem: bool) -> Plan {
@@ -192,7 +201,7 @@ impl Plan {
     /// Text of the system-scope file: the defaults first, so that the original
     /// system config, included after them, overrides them.
     fn config(&self, original: Option<&Path>) -> Vec<u8> {
-        let mut out = b"# Defaults of Git 3.0, written by `git3-audit simulate`.\n".to_vec();
+        let mut out = [HEADER, b"\n"].concat();
         for (aspect, _) in self.0.iter().filter(|(_, m)| *m == Mechanism::File) {
             for key in aspect.keys() {
                 let (section, name) = key.split_once('.').expect("keys have a section");
@@ -213,8 +222,14 @@ impl Plan {
         out
     }
 
-    /// Write the files to `dir` and build both environments.
-    pub fn build(&self, dir: &Path, original: Option<&Path>) -> Result<Environments, Error> {
+    /// Write the files and build both environments. The command's file goes to
+    /// `files`, everything else to `dir`.
+    pub fn build(
+        &self,
+        dir: &Path,
+        files: &Path,
+        original: Option<&Path>,
+    ) -> Result<Environments, Error> {
         let mut isolated = isolated(dir)?;
         let mut actual = EnvChange::default();
         if self.uses_file() {
@@ -222,7 +237,7 @@ impl Plan {
             let original = original.map(std::path::absolute).transpose();
             let original = original.map_err(|e| fail(format!("{SYSTEM}: {e}")))?;
             let bare = write(dir, "defaults.gitconfig", &self.config(None))?;
-            let full = write(dir, "system.gitconfig", &self.config(original.as_deref()))?;
+            let full = write(files, "system.gitconfig", &self.config(original.as_deref()))?;
             isolated.remove(NOSYSTEM);
             isolated.set(SYSTEM, bare);
             actual.set(SYSTEM, full);
@@ -280,6 +295,16 @@ pub fn nosystem(value: Option<&OsStr>) -> bool {
         let v = v.to_string_lossy().to_ascii_lowercase();
         !matches!(v.as_str(), "" | "false" | "no" | "off") && v.trim().parse() != Ok(0i64)
     })
+}
+
+/// Whether an earlier `simulate` has written this file.
+pub fn is_ours(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut start = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(HEADER.len() as u64).read_to_end(&mut start))
+        .is_ok()
+        && start == HEADER
 }
 
 /// The usual ways to say "no system config".

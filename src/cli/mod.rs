@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::config::FailOn;
 use crate::report::Sink;
 use crate::rules::Confidence;
-use crate::simulate::Aspect;
+use crate::simulate::{Aspect, Shell};
 use crate::version::GitVersion;
 
 /// Find the assumptions in your scripts, CI and hooks that Git 3.0 breaks.
@@ -43,7 +43,7 @@ pub enum Command {
     /// of your scripts and your Git config still win over the new defaults, as
     /// they will with Git 3.0. Exits with the status of the command, 125 when
     /// git3-audit itself fails, 126 when the command cannot be executed and 127
-    /// when it is not found.
+    /// when it is not found. --compare has its own statuses, see there.
     Simulate(SimulateArgs),
 }
 
@@ -64,8 +64,23 @@ pub struct SimulateArgs {
     /// Simulate all changes except these.
     #[arg(long, value_name = "LIST", value_delimiter = ',')]
     pub without: Vec<Aspect>,
+    /// Run the command twice, first as it is today, and compare the results.
+    ///
+    /// Exits with 0 when both runs pass, 1 when the command passes today and
+    /// fails with Git 3.0, 2 when both fail (then Git 3.0 is not the cause)
+    /// and 3 when only the run of today fails. The second run finds the files
+    /// the first one left behind. Input from a pipe or file is not passed on.
+    #[arg(long)]
+    pub compare: bool,
+    /// Print the environment for a shell instead of running a command.
+    ///
+    /// The settings are in a new file in the temporary directory, for github in
+    /// $RUNNER_TEMP. It stays there; the commands to undo everything are
+    /// printed on stderr.
+    #[arg(long, value_name = "SHELL", conflicts_with_all = ["compare", "cmd"])]
+    pub print_env: Option<Shell>,
     /// Command to run, after `--`. It is not passed through a shell.
-    #[arg(last = true, required = true, value_name = "CMD")]
+    #[arg(last = true, required_unless_present = "print_env", value_name = "CMD")]
     pub cmd: Vec<OsString>,
 }
 
@@ -207,6 +222,15 @@ mod tests {
         assert!(parse(&["--only", "main", "--without", "bare"]).is_err());
         assert!(parse(&["--git", "g", "--only", "main"]).is_err());
         assert!(parse(&["--only", "sha1"]).is_err());
+        assert!(parse(&["--compare", "--git", "g"]).is_ok());
+        assert!(parse(&["--print-env", "sh"]).is_err());
+        let print = |args: &[&str]| {
+            Cli::try_parse_from([&["git3-audit", "simulate", "--print-env"], args].concat())
+        };
+        assert!(print(&["pwsh", "--only", "main"]).is_ok());
+        assert!(print(&["sh", "--compare"]).is_err());
+        assert!(print(&["fish"]).is_err());
+        assert!(Cli::try_parse_from(["git3-audit", "simulate", "--compare"]).is_err());
         assert!(Cli::try_parse_from(["git3-audit", "simulate", "make"]).is_err());
     }
 }

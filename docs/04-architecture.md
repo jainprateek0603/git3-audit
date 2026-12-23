@@ -455,7 +455,7 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 
 ### 8.1 Environment builder
 
-`git3-audit simulate [--git BIN] [--only|--without sha256,reftable,main,bare] [--compare] -- CMD…`
+`git3-audit simulate [--git BIN] [--only|--without sha256,reftable,main,bare] [--compare] -- CMD…`, or `git3-audit simulate [--only|--without …] --print-env sh|pwsh|github`
 
 **Design rule:** emulate a **compiled-in default**, which ranks below every config scope. Anything stronger would override the scripts' own pins and report already-fixed scripts as broken: env vars beat `-c`, and `GIT_CONFIG_COUNT` beats config files (research §3, tested).
 
@@ -478,7 +478,10 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 - **Not available** on this Git (table above): the notice says "NOT simulated" with the reason. If `--only` names such an aspect, or none is left, the tool refuses. A default that is already compiled in is reported as such.
 - **Fallback variables.** The tool sets `GIT_DEFAULT_REF_FORMAT`, the old name: 2.98 still reads it, and a script that sets the new name wins over it. A variable the user has already set is a pin and stays.
 - **Lost by** `GIT_CONFIG_NOSYSTEM=1` (common in test harnesses) and by env scrubbing. If the parent env already sets `GIT_CONFIG_NOSYSTEM`, the tool warns and uses the env fallback, which exists for `sha256` and `reftable` only. In both cases faithful mode (§8.3) is the answer.
-- **`--print-env sh|pwsh|github`** prints the env for manual use. For `github` the file is written to `$RUNNER_TEMP` so later steps see it (`>> $GITHUB_ENV`).
+- **`--print-env sh|pwsh|github`** prints the env for manual use, after the same self-check. Nothing is printed when it fails.
+  - The config file is in a new directory (`git3-audit-env-…`) in the temp directory, for `github` in `$RUNNER_TEMP`, so that it outlives the tool and later steps see it (`>> "$GITHUB_ENV"`). The tool removes it only when it fails. The commands that undo everything go to stderr, with the old value of a variable that was set.
+  - **Quoting.** `sh`: single quotes, `'\''` for a quote. `pwsh`: single quotes, and every character outside printable ASCII as `[char]0x…`, because PowerShell decodes program output with the console code page, splits it into lines and reads typographic quotes as `'`. `github`: `NAME<<delimiter` with a random delimiter.
+  - It refuses `--git`, which sets no variable but `PATH`. It also refuses (as does `--compare`) when `GIT_CONFIG_SYSTEM` already names a file of this tool: the defaults of the first call would stay on, whatever `--only` says.
 
 ### 8.2 Runner and compare
 
@@ -487,7 +490,11 @@ Fix verification: `premises/fixes/<rule>.sh` runs each replacement on **git-min*
 - **Signals.** The tool outlives Ctrl-C and removes its temp files after the child has ended. It passes SIGTERM and SIGHUP on to the child. Signals that were ignored at the start stay ignored (`nohup`; Linux only). Crates: `signal-hook` and `rustix` on Unix, `ctrlc` on Windows, because `unsafe` is forbidden here.
 - **Windows.** The tool looks the command up through `PATH` and `PATHEXT` (not in the current directory) and starts the file directly. The standard library quotes arguments for `.cmd` and `.bat` files and refuses what it cannot quote, so nothing is injected. A script without a program (`test.sh`) gives 126 and a hint. `bash.exe` and `wsl.exe` of Windows start WSL, which does not get the environment: warning.
 - All notices go to stderr, before the child starts; stdout belongs to the child.
-- `--compare` runs the command twice: today's defaults, then the 3.0 env. It reports "passes today, fails under 3.0". The user is responsible for the command being idempotent.
+- `--compare` runs the command twice: in the unchanged environment, then in the 3.0 env (or with the Git of `--git`). The user is responsible for the command being idempotent; a warning says so before the first run.
+  - Exit status: 0 passes twice, 1 passes today and fails under 3.0, 2 fails twice, 3 fails only today. 125–127 are tool errors as above. The statuses of the command are in the report on stderr. When the run of today fails, the report says that Git 3.0 is not the cause.
+  - All checks are done before the first run. They include the defaults of the first run: when both runs have the same ones (pins, or a Git that is already new), a warning says that the comparison shows nothing, and a failure is not blamed on Git 3.0.
+  - Both runs get the same input: the terminal, or nothing. The first run would use up a pipe.
+  - A signal, or a command that ends with the status of Ctrl-C (130, on Windows also `STATUS_CONTROL_C_EXIT`), stops the comparison: no second run, no result, the temp files are removed.
 
 ### 8.3 Faithful mode with git-next
 

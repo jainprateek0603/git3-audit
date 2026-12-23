@@ -231,7 +231,14 @@ fn only_and_without() {
     s.write("home/.gitconfig", "");
     let (got, _) = s.init(&["--only", "main"], init);
     assert_eq!(got, made("sha1", "files", "main"));
+}
 
+#[test]
+fn only_and_without_bare() {
+    if !modern() {
+        return;
+    }
+    let s = Sandbox::new();
     s.git(&["init", "-q", "--bare", "b.git"]);
     let cmd = ["--", "git", "-C", "b.git", "rev-parse"];
     let status = |options: &[&str]| s.simulate(&[options, &cmd].concat()).status.code();
@@ -353,20 +360,32 @@ fn machine_settings_stay() {
         let out = s.simulate(&["--", "git", "config", "--get", key]);
         assert_eq!(text(&out.stdout).trim(), want, "{}", text(&out.stderr));
     }
+}
+
+#[test]
+fn system_config_from_a_variable() {
+    if !modern() {
+        return;
+    }
     // A relative path, and none at all.
-    for (value, want) in [
+    let cases = [
         ("../machine config", Some(0)),
         ("/dev/null", Some(1)),
         ("", Some(1)),
-    ] {
-        let s = Sandbox::new().env("GIT_CONFIG_SYSTEM", value);
-        let out = s.simulate(&["--", "git", "config", "--get", "user.name"]);
-        assert_eq!(out.status.code(), want, "{value:?}: {}", text(&out.stderr));
-        assert_eq!(
-            s.init(&[], &["init", "-q"]).0,
-            made("sha256", "reftable", "main")
-        );
-    }
+    ];
+    std::thread::scope(|scope| {
+        for (value, want) in cases {
+            scope.spawn(move || {
+                let s = Sandbox::new().env("GIT_CONFIG_SYSTEM", value);
+                let out = s.simulate(&["--", "git", "config", "--get", "user.name"]);
+                assert_eq!(out.status.code(), want, "{value:?}: {}", text(&out.stderr));
+                assert_eq!(
+                    s.init(&[], &["init", "-q"]).0,
+                    made("sha256", "reftable", "main")
+                );
+            });
+        }
+    });
 }
 
 #[test]
@@ -660,4 +679,383 @@ fn scripts_run_with_their_pins() {
     assert_eq!(s.look("plain"), made("sha256", "reftable", "main"));
     assert_eq!(s.look("pinned"), made("sha1", "reftable", "main"));
     assert_eq!(s.look("env"), made("sha256", "files", "main"));
+}
+
+/// `git -c alias.x='!<script>' x`: a script on every system.
+fn script(text: &str) -> [String; 4] {
+    [
+        "git".into(),
+        "-c".into(),
+        format!("alias.x=!{text}"),
+        "x".into(),
+    ]
+}
+
+fn compare(s: &Sandbox, options: &[&str], text: &str) -> Output {
+    let cmd = script(text);
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
+    s.simulate(&[&["--compare"], options, &["--"], &cmd[..]].concat())
+}
+
+#[test]
+fn compare_reports_the_four_outcomes() {
+    if !modern() {
+        return;
+    }
+    let needs = |hash: &str| {
+        format!(
+            "echo run >> log; rm -rf r; git init -q r; test $(git -C r rev-parse --show-object-format) = {hash}"
+        )
+    };
+    let cases = [
+        (
+            vec![],
+            "echo run >> log".to_string(),
+            0,
+            "passes today, passes with",
+        ),
+        (
+            vec![],
+            needs("sha1"),
+            1,
+            "PASSES TODAY, FAILS with the defaults of Git 3.0 for sha256, reftable, main, bare (status 1)",
+        ),
+        (
+            vec![],
+            "echo run >> log; exit 7".into(),
+            2,
+            "already fails without Git 3.0",
+        ),
+        (vec![], needs("sha256"), 3, "not caused by Git 3.0"),
+        // The part that breaks it is left out, or the only one.
+        (
+            vec!["--without", "sha256"],
+            needs("sha1"),
+            0,
+            "for reftable, main, bare",
+        ),
+        (
+            vec!["--only", "sha256"],
+            needs("sha1"),
+            1,
+            "for sha256 (status 1)",
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (options, text_, want, says) in &cases {
+            scope.spawn(move || {
+                let s = Sandbox::new();
+                let out = compare(&s, options, text_);
+                let err = text(&out.stderr);
+                assert_eq!(out.status.code(), Some(*want), "{text_}: {err}");
+                assert!(err.contains(says), "{says}: {err}");
+                assert!(err.contains("runs the command twice"), "{err}");
+                assert!(!err.contains("same defaults"), "{err}");
+                assert_eq!(text(&out.stdout), "");
+                let log = std::fs::read_to_string(s.path("work/log")).unwrap();
+                assert_eq!(log.lines().count(), 2, "{err}");
+            });
+        }
+    });
+}
+
+#[test]
+fn compare_does_not_blame_git_when_nothing_differs() {
+    if !modern() {
+        return;
+    }
+    // Leftovers of the first run make the second one fail.
+    let s = Sandbox::new();
+    s.write("home/.gitconfig", PINS);
+    let out = compare(&s, &[], "mkdir made");
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("warning: simulate: both runs have the same defaults"),
+        "{err}"
+    );
+    assert!(err.contains("the cause is something else"), "{err}");
+}
+
+#[test]
+fn compare_with_another_git() {
+    if !modern() {
+        return;
+    }
+    let s = Sandbox::new().shim("2.99.7", "NOTHING");
+    let bin = s
+        .path("shim")
+        .join(if cfg!(windows) { "git.cmd" } else { "git" });
+    let mut cmd = s.command(&[
+        "--compare",
+        "--git",
+        bin.to_str().unwrap(),
+        "--",
+        "git",
+        "version",
+    ]);
+    let out = cmd
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .output()
+        .unwrap();
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let got = text(&out.stdout);
+    let versions: Vec<&str> = got.lines().collect();
+    assert_eq!(versions.len(), 2, "{got}");
+    assert_ne!(versions[0], "git version 2.99.7");
+    assert_eq!(versions[1], "git version 2.99.7");
+    s.assert_no_leftovers();
+}
+
+#[test]
+fn compare_input_and_errors() {
+    if !modern() {
+        return;
+    }
+    // Both runs get the same input: none.
+    let s = Sandbox::new();
+    let cmd = s.command(&["--compare", "--", "git", "stripspace"]);
+    let mut cmd = assert_cmd::Command::from_std(cmd);
+    cmd.write_stdin("a\n").assert().code(0).stdout("");
+    let out = s.simulate(&["--compare", "--", "no-such-command-here"]);
+    assert_eq!(out.status.code(), Some(127));
+}
+
+/// A temporary directory whose name is code in both shells.
+fn hostile(s: Sandbox) -> (Sandbox, PathBuf) {
+    let tmp = s.path("t'm $(exit 3) `x` \u{e9}\u{2019}");
+    std::fs::create_dir(&tmp).unwrap();
+    let mut s = s;
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        s = s.env(name, tmp.to_str().unwrap());
+    }
+    (s, tmp)
+}
+
+fn count(dir: &Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
+/// `--print-env`: the text for the shell, and the last line of stderr, which
+/// undoes it.
+fn printed(s: &Sandbox, args: &[&str]) -> (String, String) {
+    let out = s.simulate(&[&["--print-env"], args].concat());
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let undo = err.lines().last().unwrap().trim().to_string();
+    (String::from_utf8(out.stdout).unwrap(), undo)
+}
+
+const PRINTED_CHECK: &str =
+    "git init -q plain\ngit -c init.defaultObjectFormat=sha1 init -q pinned\n";
+
+fn assert_printed(s: &Sandbox, tmp: &Path, out: &Output) {
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // The branch is a pin in the global config.
+    assert_eq!(s.look("plain"), made("sha256", "reftable", "trunk"));
+    assert_eq!(s.look("pinned"), made("sha1", "reftable", "trunk"));
+    assert_eq!(s.look("undone"), made("sha1", "files", "trunk"));
+    assert_eq!(count(tmp), 0);
+}
+
+#[test]
+fn print_env_for_sh() {
+    if !modern() {
+        return;
+    }
+    let (s, tmp) = hostile(Sandbox::new());
+    s.write("home/.gitconfig", "[init]\n\tdefaultBranch = trunk\n");
+    let (env, undo) = printed(&s, &["sh"]);
+    assert_eq!(count(&tmp), 1);
+    s.write(
+        "work/t.sh",
+        &format!("set -e\n{env}{PRINTED_CHECK}{undo}\ngit init -q undone\n"),
+    );
+    let mut cmd = Command::new("git");
+    s.isolate(&mut cmd);
+    let out = cmd.args(["-c", "alias.x=!sh t.sh", "x"]).output().unwrap();
+    assert_printed(&s, &tmp, &out);
+}
+
+#[test]
+fn print_env_for_powershell() {
+    if !modern() {
+        return;
+    }
+    let (s, tmp) = hostile(Sandbox::new());
+    s.write("home/.gitconfig", "[init]\n\tdefaultBranch = trunk\n");
+    let mut ran = 0;
+    for program in ["powershell", "pwsh"] {
+        let mut cmd = Command::new(program);
+        s.isolate(&mut cmd);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .args(["-File", "t.ps1"]);
+        let (env, undo) = printed(&s, &["pwsh"]);
+        assert_eq!(count(&tmp), 1);
+        s.write(
+            "work/t.ps1",
+            &format!(
+                "$ErrorActionPreference = 'Stop'\n{env}{PRINTED_CHECK}{undo}\ngit init -q undone\n"
+            ),
+        );
+        let Ok(out) = cmd.output() else {
+            std::fs::remove_dir_all(&tmp).unwrap();
+            std::fs::create_dir(&tmp).unwrap();
+            continue;
+        };
+        assert_printed(&s, &tmp, &out);
+        for repo in ["plain", "pinned", "undone"] {
+            std::fs::remove_dir_all(s.path("work").join(repo)).unwrap();
+        }
+        ran += 1;
+    }
+    assert!(ran > 0 || cfg!(not(windows)), "no PowerShell");
+}
+
+#[test]
+fn print_env_for_github() {
+    if !modern() {
+        return;
+    }
+    let s = Sandbox::new();
+    std::fs::create_dir(s.path("runner temp")).unwrap();
+    let temp = s.path("runner temp");
+    let s = s.env("RUNNER_TEMP", temp.to_str().unwrap());
+    let (env, _) = printed(&s, &["github", "--only", "sha256,main"]);
+    let lines: Vec<&str> = env.lines().collect();
+    let [head, value, end] = lines[..] else {
+        panic!("{env}")
+    };
+    assert_eq!(head, format!("GIT_CONFIG_SYSTEM<<{end}"));
+    assert!(Path::new(value).starts_with(&temp), "{value}");
+    let mut cmd = Command::new("git");
+    s.isolate(&mut cmd);
+    cmd.env("GIT_CONFIG_SYSTEM", value);
+    assert!(cmd.args(["init", "-q", "repo"]).status().unwrap().success());
+    assert_eq!(s.look("repo"), made("sha256", "files", "main"));
+
+    // Not on top of itself: `--only` would not leave the others out.
+    let s = s.env("GIT_CONFIG_SYSTEM", value);
+    for args in [&["--print-env", "sh"][..], &["--compare", "--", "git"]] {
+        let out = s.simulate(args);
+        assert_eq!(out.status.code(), Some(125));
+        assert_eq!(text(&out.stdout), "");
+        assert!(text(&out.stderr).contains("already on"));
+    }
+}
+
+#[test]
+fn print_env_errors_print_nothing() {
+    let s = Sandbox::new().env("RUNNER_TEMP", "");
+    for (args, why) in [
+        (&["github"][..], "RUNNER_TEMP is not set"),
+        (&["sh", "--git", "x/git"], "first on PATH"),
+        (&["fish"], "possible values"),
+        (&["sh", "--", "git"], "cannot be used with"),
+    ] {
+        let out = s.simulate(&[&["--print-env"], args].concat());
+        assert_eq!(out.status.code(), Some(125), "{args:?}");
+        assert_eq!(text(&out.stdout), "");
+        assert!(text(&out.stderr).contains(why), "{}", text(&out.stderr));
+    }
+}
+
+/// Ctrl-C in a console of its own: everything stops, nothing is left.
+#[cfg(windows)]
+#[test]
+fn ctrl_c_on_windows() {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const PRESS: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add); [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint e, uint group);'
+# A child inherits whether Ctrl-C is ignored.
+[void][W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $false)
+$i = New-Object System.Diagnostics.ProcessStartInfo $env:TOOL, $env:TOOL_ARGS
+$i.UseShellExecute = $false
+$p = [System.Diagnostics.Process]::Start($i)
+[void][W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+$end = (Get-Date).AddSeconds(60)
+while (-not (Test-Path log)) {
+  if ($p.HasExited -or (Get-Date) -gt $end) { exit 90 }
+  Start-Sleep -Milliseconds 50
+}
+# cmd loses a Ctrl-C between two commands, so press it again as a user does.
+for ($n = 0; $n -lt 8; $n++) {
+  Start-Sleep -Milliseconds 300
+  if (-not [W.K]::GenerateConsoleCtrlEvent(0, 0)) { exit 91 }
+  if ($p.WaitForExit(700)) { exit $p.ExitCode }
+}
+$p.Kill()
+exit 92
+"#;
+    if !modern() {
+        return;
+    }
+    std::thread::scope(|scope| {
+        for options in ["", "--compare "] {
+            scope.spawn(move || {
+                let s = Sandbox::new();
+                s.write("work/press.ps1", PRESS);
+                let mut cmd = Command::new("powershell");
+                s.isolate(&mut cmd);
+                let out = cmd
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                    ])
+                    .args(["-File", "press.ps1"])
+                    .env("TOOL", assert_cmd::cargo::cargo_bin!("git3-audit"))
+                    .env(
+                        "TOOL_ARGS",
+                        format!(
+                            "simulate {options}-- cmd /d /c \"echo run>> log& ping -n 15 127.0.0.1 >nul\""
+                        ),
+                    )
+                    .stdin(std::process::Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .unwrap();
+                let err = text(&out.stderr);
+                let code = out.status.code().unwrap();
+                assert!(![0, 1, 90, 91, 92].contains(&code), "{code}: {err}");
+                if !options.is_empty() {
+                    assert_eq!(code, 130, "{err}");
+                    assert!(err.contains("stopped, so there is no result"), "{err}");
+                    assert!(!err.contains("run 2 of 2"), "{err}");
+                }
+                let log = std::fs::read_to_string(s.path("work/log")).unwrap();
+                assert_eq!(log.lines().count(), 1);
+                s.assert_no_leftovers();
+            });
+        }
+    });
+}
+
+/// SIGTERM to the tool ends the first run, and there is no second one.
+#[cfg(unix)]
+#[test]
+fn compare_stops_after_a_signal() {
+    if !modern() {
+        return;
+    }
+    let s = Sandbox::new();
+    let script =
+        "echo run >> log; trap 'exit 0' TERM; kill -TERM $PPID; while :; do sleep 0.05; done";
+    let out = s.simulate(&["--compare", "--", "sh", "-c", script]);
+    assert_eq!(out.status.code(), Some(143), "{}", text(&out.stderr));
+    let log = std::fs::read_to_string(s.path("work/log")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    // A command ended by Ctrl-C.
+    let out = s.simulate(&["--compare", "--", "sh", "-c", "kill -INT $$"]);
+    assert_eq!(out.status.code(), Some(130));
+    assert!(!text(&out.stderr).contains("run 2 of 2"));
 }

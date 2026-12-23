@@ -118,6 +118,54 @@ This puts that Git first on `PATH` and sets nothing else. A warning tells you wh
 
 The exit status is that of your command (128 + number when a signal ended it). It is 125 when `simulate` itself fails, 126 when the command cannot be executed and 127 when it is not found. The command is not passed through a shell; for shell syntax use `-- sh -c '…'`. On Windows, commands such as `npm` that are `.cmd` files work; name the interpreter of a script (`-- bash test.sh`).
 
+#### Compare with today
+
+A command that fails with the new defaults may also fail without them. `--compare` runs it first as it is today, then with the defaults of Git 3.0:
+
+```sh
+git3-audit simulate --compare -- make test
+```
+
+| Today | Git 3.0 defaults | Exit status |
+|---|---|---|
+| passes | passes | 0 |
+| passes | **fails** | 1 |
+| fails | fails: this says nothing about Git 3.0 | 2 |
+| fails | passes | 3 |
+
+The statuses 125, 126 and 127 mean the same as above, and 128 + number means that a signal such as Ctrl-C stopped the comparison. The statuses of your command are in the result on stderr. **The command runs twice**, and the second run finds the files the first one left behind, so it must clean up or not depend on them. Input from a pipe or a file is not passed on. `--compare` also works with `--only`, `--without` and `--git`; to find the default that breaks your command, repeat it with `--only`. When both runs have the same defaults, for example because your Git config sets all of them, a warning says so.
+
+#### Set the environment yourself
+
+`--print-env` prints the environment instead of running a command, for a shell session or for the steps of a workflow:
+
+```sh
+env=$(git3-audit simulate --print-env sh) && eval "$env"
+```
+
+```powershell
+git3-audit simulate --print-env pwsh | Out-String | Invoke-Expression
+```
+
+```yaml
+      - run: git3-audit simulate --print-env github >> "$GITHUB_ENV"
+        shell: bash   # also on Windows runners
+```
+
+In a workflow it applies to all later steps of the job, except container actions. `--only` and `--without` work here too. The checks are the same as before a run; when one fails, nothing is printed and the status is 125.
+
+The settings are in a new file, in the temporary directory or for `github` in `$RUNNER_TEMP`, which stays after the tool has ended. **To undo it**, run the commands that the tool prints on stderr. They remove the variables (or restore a value you had set) and delete the directory of the file, for example:
+
+```sh
+unset GIT_CONFIG_SYSTEM; rm -r '/tmp/git3-audit-env-Ab12Cd'
+```
+
+```powershell
+Remove-Item Env:GIT_CONFIG_SYSTEM; Remove-Item -Recurse -LiteralPath ('C:\Temp\git3-audit-env-Ab12Cd')
+```
+
+Closing the shell also ends the simulation, but leaves the file. If you delete the file and keep the variable, Git silently runs without the new defaults and without the system config of your machine. In a workflow the runner deletes the file after the job; to leave the simulation in one step, start its script with `unset GIT_CONFIG_SYSTEM`. On an older Git, `GIT_DEFAULT_HASH` and `GIT_DEFAULT_REF_FORMAT` can be among the variables. While `GIT_CONFIG_SYSTEM` is set, `git config --system` reads and writes that file, not the one of your machine.
+
 ### GitHub Action
 
 > **Not released yet.** The action downloads a release, so it starts working with v0.1.0.

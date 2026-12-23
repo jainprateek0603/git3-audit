@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 
 use super::env::EnvChange;
 use super::fail;
@@ -16,10 +16,11 @@ pub fn run(
     program: &Path,
     args: &[OsString],
     env: &EnvChange,
+    stdin: Stdio,
     signals: &Signals,
 ) -> Result<Exit, Error> {
     let mut cmd = Command::new(program);
-    cmd.args(args);
+    cmd.args(args).stdin(stdin);
     env.apply(&mut cmd);
     let started = signals.start(|| cmd.spawn());
     let mut child = match started {
