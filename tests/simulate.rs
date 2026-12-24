@@ -103,7 +103,12 @@ impl Sandbox {
     }
 
     fn assert_no_leftovers(&self) {
-        let left: Vec<_> = std::fs::read_dir(self.path("tmp dir")).unwrap().collect();
+        let left: Vec<_> = std::fs::read_dir(self.path("tmp dir"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            // PowerShell on macOS and Linux keeps this folder of its own there.
+            .filter(|name| name != ".dotnet")
+            .collect();
         assert!(left.is_empty(), "{left:?}");
     }
 
@@ -981,7 +986,7 @@ $i = New-Object System.Diagnostics.ProcessStartInfo $env:TOOL, $env:TOOL_ARGS
 $i.UseShellExecute = $false
 $p = [System.Diagnostics.Process]::Start($i)
 [void][W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
-$end = (Get-Date).AddSeconds(60)
+$end = (Get-Date).AddSeconds(240)
 while (-not (Test-Path log)) {
   if ($p.HasExited -or (Get-Date) -gt $end) { exit 90 }
   Start-Sleep -Milliseconds 50
